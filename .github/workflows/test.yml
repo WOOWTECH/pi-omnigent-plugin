@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       paseo_ref:
-        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.27 release'
+        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.28 release'
         required: false
         type: string
   push:
@@ -174,8 +174,8 @@ jobs:
     timeout-minutes: 30
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
-      # Agent Connect 0.1.27: paired with the Paseo 0.17.5-r4 runtime.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '053a39a7b72e83787a419b97206adc34f45e35bb' }}
+      # Agent Connect 0.1.28: paired with the official Paseo 0.18.1 runtime (0.18.1-r1-5c179b2ea977).
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '5f93b865a63a64bbacbdd9a0401c96575d726111' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

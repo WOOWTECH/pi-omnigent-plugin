@@ -1,5 +1,9 @@
 # Agent Connect shared adapter rollout
 
+## 0.3.43 pair (2026-11-29)
+
+Omnigent **0.3.43** is pinned exactly to Agent Connect `@woowtech/pi-paseo` **0.1.28**, which runs the official Paseo 0.18.1 daemon (runtime `0.18.1-r1-5c179b2ea977`). Source commit `5f93b865a63a64bbacbdd9a0401c96575d726111`; archive SHA-256 `da94791ed9dad247766b5e2821736726926e78a1e747c0b90df2dbfc207f59e0`; adapter patch SHA-256 `22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`, unchanged from 0.1.27, so the combined patch is unchanged (`8d55d6824307023eed5ead7fa89080650d3981fae1746378db9a400fab8a9632`). The code is the same as 0.3.42; only the paired Agent Connect version moves. The installer refuses every other Agent Connect version, including 0.1.27. Hosts install the two packages together, and a rollback returns both (Omnigent 0.3.42 with Agent Connect 0.1.27).
+
 ## 0.3.42 stable pair (2026-11-27)
 
 Omnigent **0.3.42** is pinned exactly to Agent Connect `@woowtech/pi-paseo` **0.1.27**. Source commit `053a39a7b72e83787a419b97206adc34f45e35bb`; archive SHA-256 `aecf3bdff1505d3745ddc694f1e50fead50a0fc19b3fa2c82205174917143b6f`; adapter patch SHA-256 `22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`; combined patch SHA-256 `8d55d6824307023eed5ead7fa89080650d3981fae1746378db9a400fab8a9632`. The code is identical to the accepted 0.3.42-rc.6; only version labels, the workflow's default Agent Connect ref and the changelog changed. rc.6 was installed on the aicoder native host and passed lifecycle, phone Tasks, task-title and Tailscale checks on 2026-11-27.

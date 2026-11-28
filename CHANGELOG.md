@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.43 — Stable
+
+- Pair Agent Connect 0.1.28, which runs the official Paseo 0.18.1 daemon (source `5f93b865a63a64bbacbdd9a0401c96575d726111`, archive SHA-256 `da94791ed9dad247766b5e2821736726926e78a1e747c0b90df2dbfc207f59e0`). The Agent Connect adapter patch is unchanged (`22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`), so the combined Pi Web adapter and its patch SHA-256 (`8d55d6824307023eed5ead7fa89080650d3981fae1746378db9a400fab8a9632`) are unchanged; only the paired package version moves.
+- The installer refuses every other Agent Connect version, including 0.1.27. The workflow's default Agent Connect ref now points at the 0.1.28 source commit.
+
 ## 0.3.42 — Stable
 
 - Release 0.3.42 from the accepted 0.3.42-rc.6 with no code changes. The combined Pi Web adapter pins exactly Agent Connect 0.1.27 (source `053a39a7b72e83787a419b97206adc34f45e35bb`, archive SHA-256 `aecf3bdff1505d3745ddc694f1e50fead50a0fc19b3fa2c82205174917143b6f`, adapter SHA-256 `22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`); the combined patch SHA-256 stays `8d55d6824307023eed5ead7fa89080650d3981fae1746378db9a400fab8a9632` and the Paseo runtime stays 0.17.5-r4 `8664f2c3f8f5`.
