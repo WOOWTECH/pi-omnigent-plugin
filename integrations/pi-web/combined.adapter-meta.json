@@ -5,15 +5,23 @@
   "piWebVersion": "0.10.0",
   "paseo": {
     "packageName": "@woowtech/pi-paseo",
-    "packageVersion": "0.1.28",
-    "adapterPatchSha256": "22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c"
+    "packageVersion": "0.1.29-antigravity.0",
+    "adapterPatchSha256": "da598b6dd52912b4bdf7c92bd594446980f330edf4c261bef677df6aed4748e9"
   },
   "omnigent": {
     "packageName": "@woowtech/pi-omnigent-plugin",
-    "packageVersion": "0.3.43",
+    "packageVersion": "0.3.44-antigravity.0",
     "adapterPatchSha256": "82b251162aff5a68daa6d6b1a1ad9daa0d2059888437860f7391772c6c8ee2cc"
   },
-  "patchSha256": "8d55d6824307023eed5ead7fa89080650d3981fae1746378db9a400fab8a9632",
+  "patchSha256": "75b15c8d9b417fab1c1de19fa10ff274fcfcf328318d546caa1c56b342c45f3e",
+  "draftProvenance": {
+    "sourceCommit": "c77e1a301aba6cfd09624248795c718b94da8249",
+    "archiveSha256": "0505543bce5d9acdb3b647a47af66bfc35b89931b48148c23616498a97dd7c1b",
+    "runtimeVersion": "0.18.1",
+    "runtimeRevision": "0.18.1-r1-0eab31a359a7",
+    "runtimeLockSha256": "0eab31a359a7707f1162d2a328371876ba89346b39c1cc20c25e0c898d529c6a",
+    "status": "draft; consumer security and final provenance pending"
+  },
   "settingsSections": [
     "mcp",
     "omnigent",

@@ -57,10 +57,10 @@ index 0000000..6026304
 +}
 diff --git a/app/api/plugin-paseo/route.test.mjs b/app/api/plugin-paseo/route.test.mjs
 new file mode 100644
-index 0000000..ab336fe
+index 0000000..7f85cc9
 --- /dev/null
 +++ b/app/api/plugin-paseo/route.test.mjs
-@@ -0,0 +1,442 @@
+@@ -0,0 +1,450 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import os from "node:os";
@@ -503,9 +503,17 @@ index 0000000..ab336fe
 +    assert.doesNotMatch(JSON.stringify(body), /secret/);
 +  }
 +});
++
++test("Antigravity model lookup reaches the host API without accepting other provider names", async (t) => {
++  const f = fixture(t);
++  const res = await f.dispatch(f.request({ action: "models", provider: "antigravity" }));
++  assert.equal(res.status, 200);
++  assert.ok(f.calls.includes("models:antigravity"));
++  assert.equal((await f.dispatch(f.request({ action: "models", provider: "gemini" }))).status, 400);
++});
 diff --git a/app/api/plugin-paseo/route.ts b/app/api/plugin-paseo/route.ts
 new file mode 100644
-index 0000000..69af13e
+index 0000000..8f01647
 --- /dev/null
 +++ b/app/api/plugin-paseo/route.ts
 @@ -0,0 +1,110 @@
@@ -577,7 +585,7 @@ index 0000000..69af13e
 +    const body = await readJsonObject(req, MAX_BODY_BYTES);
 +    if (typeof body.action !== "string" || !["status", "activate", "disable", "diagnose", "pair", "config", "models"].includes(body.action)) return response({ error: "Unsupported action" }, 400);
 +    if (!validCwd(body.cwd)) return response({ error: "Invalid working directory" }, 400);
-+    if (body.action === "models" && (typeof body.provider !== "string" || !["claude", "codex", "pi"].includes(body.provider))) return response({ error: "Unsupported provider" }, 400);
++    if (body.action === "models" && (typeof body.provider !== "string" || !["claude", "codex", "pi", "antigravity"].includes(body.provider))) return response({ error: "Unsupported provider" }, 400);
 +    const config = body.action === "config" ? readPaseoConfig(body.config) : undefined;
 +    if (body.action === "config" && !config) return response({ error: "設定只接受有效的主機備註、連線標的與代理協作開關。" }, 400);
 +    const operation = async () => {
@@ -4984,13 +4992,13 @@ index 0000000..4106d1d
 +}
 diff --git a/lib/paseo-ui.test.mjs b/lib/paseo-ui.test.mjs
 new file mode 100644
-index 0000000..25fa186
+index 0000000..417c6eb
 --- /dev/null
 +++ b/lib/paseo-ui.test.mjs
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,72 @@
 +import assert from "node:assert/strict";
 +import test from "node:test";
-+import { paseoDiagnosticChecks, paseoPublicStatus, readPaseoConfig, safePaseoPairUrl } from "./paseo-ui.ts";
++import { PASEO_PROVIDERS, paseoDiagnosticChecks, paseoPublicStatus, readPaseoConfig, safePaseoPairUrl } from "./paseo-ui.ts";
 +
 +test("pairing opens only the official app and stays out of public status", () => {
 +  assert.equal(safePaseoPairUrl("https://app.paseo.sh/#offer=abc_DEF-123"), "https://app.paseo.sh/#offer=abc_DEF-123");
@@ -5051,13 +5059,22 @@ index 0000000..25fa186
 +  assert.deepEqual(paseoPublicStatus({ settings: { target: "paseo", agentCollaboration: false } }).configuration, { target: "paseo", agentCollaboration: false });
 +  for (const value of ["yes", 1, null]) assert.deepEqual(paseoPublicStatus({ settings: { target: "paseo", agentCollaboration: value } }).configuration, { target: "paseo" });
 +});
++
++test("Antigravity appears with the upstream permission default visible", () => {
++  const item = PASEO_PROVIDERS.find(provider => provider.id === "antigravity");
++  assert.ok(item);
++  assert.match(item.label, /Full access/);
++  assert.match(item.label, /Default/);
++  const status = paseoPublicStatus({ providers: [{ provider: "antigravity", status: "ready", defaultModeId: "full-access", modes: [{ id: "default", label: "Default" }, { id: "full-access", label: "Full access" }] }] });
++  assert.equal(status.providers[0].defaultModeId, "full-access");
++});
 diff --git a/lib/paseo-ui.ts b/lib/paseo-ui.ts
 new file mode 100644
-index 0000000..1054969
+index 0000000..1869d64
 --- /dev/null
 +++ b/lib/paseo-ui.ts
 @@ -0,0 +1,166 @@
-+export const PASEO_PROVIDERS = [{ id: "claude", label: "Claude Code" }, { id: "codex", label: "Codex" }, { id: "pi", label: "Pi" }] as const;
++export const PASEO_PROVIDERS = [{ id: "claude", label: "Claude Code" }, { id: "codex", label: "Codex" }, { id: "pi", label: "Pi" }, { id: "antigravity", label: "Antigravity（Paseo 預設 Full access；請選 Default 才逐項請求許可）" }] as const;
 +
 +/** Fixed official apps; no caller-provided origins receive pairing material. */
 +export const CONNECTION_TARGETS = [
@@ -5130,7 +5147,7 @@ index 0000000..1054969
 +  if (Array.isArray(value.providers)) {
 +    result.providers = value.providers.slice(0, 20).flatMap((entry) => {
 +      const provider = record(entry), id = provider.id ?? provider.provider;
-+      if (typeof id !== "string" || !["claude", "claude-code", "codex", "pi"].includes(id)) return [];
++      if (typeof id !== "string" || !["claude", "claude-code", "codex", "pi", "antigravity"].includes(id)) return [];
 +      const row: PaseoProviderStatus = { id };
 +      const canonicalId = id === "claude-code" ? "claude" : id;
 +      const check = Array.isArray(acceptance.providers) ? record(acceptance.providers.find((entry) => record(entry).provider === canonicalId)) : {};
