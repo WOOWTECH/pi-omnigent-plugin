@@ -146,7 +146,7 @@ jobs:
       - name: Verify the Pi Web SDK 1.4 consumer
         run: PI_OMNIGENT_TEST_WEB="$PWD" node --test "$GITHUB_WORKSPACE/tests/sdk14-consumer.test.mjs"
         working-directory: /tmp/pi-web-omnigent
-      - run: node --test lib/omnigent-runtime.test.mjs lib/omnigent-reload.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/omnigent/route.test.mjs components/SettingsPanel.test.mjs
+      - run: node --test lib/omnigent-runtime.test.mjs lib/omnigent-reload.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/omnigent/route.test.mjs components/SettingsPanel.test.mjs lib/json-response.test.mjs
         working-directory: /tmp/pi-web-omnigent
       - run: npx tsc --noEmit
         working-directory: /tmp/pi-web-omnigent
@@ -155,6 +155,9 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: '1'
           CIRCLE_NODE_TOTAL: '3'
+      - name: Verify native production sessions JSON compression
+        run: node "$GITHUB_WORKSPACE/tests/native-production-json.mjs" "$PWD"
+        working-directory: /tmp/pi-web-omnigent
       - run: npx playwright install --with-deps chromium
         working-directory: /tmp/pi-web-omnigent
       - name: DOMPurify template reparse security regression
