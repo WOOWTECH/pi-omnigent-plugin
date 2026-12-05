@@ -174,8 +174,8 @@ jobs:
     timeout-minutes: 30
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
-      # Draft only: consumer security and final Agent Connect provenance are pending.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'c77e1a301aba6cfd09624248795c718b94da8249' }}
+      # Draft only: consumer installation and real-device acceptance are pending.
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '1abc1a6e7c32c8855a0fc67f715dcbb65d5b32e5' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

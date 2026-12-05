@@ -3,7 +3,9 @@
 ## 0.3.44-antigravity.0 (unpublished draft)
 
 - Pair only with Agent Connect 0.1.29-antigravity.0. Preserve the Omnigent adapter and add the Agent Connect Antigravity provider and permission-mode warning to the combined Pi Web adapter.
-- Draft contributor source and archive, plus the runtime lock and derived revision, are recorded in the combined metadata. Consumer security and final contributor provenance remain release blockers.
+- Draft contributor source and archive, plus the runtime lock and derived revision, are recorded in the combined metadata. Consumer installation security and real-device acceptance remain release blockers.
+- Preserve the existing Pi Web dependency overrides and pin the SDK's minimatch, cross-spawn, and ws consumer dependencies to the reviewed security versions. These pins apply to Pi Web's SDK 1.4.0 graph.
+- The isolated production audit reports no advisories; the full audit still reports a high-severity advisory for the existing `dompurify@3.4.17` override. Source installation and real-device acceptance remain blocked pending review.
 
 ## 0.3.43 — Stable
 

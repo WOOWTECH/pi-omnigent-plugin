@@ -13,14 +13,14 @@
     "packageVersion": "0.3.44-antigravity.0",
     "adapterPatchSha256": "82b251162aff5a68daa6d6b1a1ad9daa0d2059888437860f7391772c6c8ee2cc"
   },
-  "patchSha256": "75b15c8d9b417fab1c1de19fa10ff274fcfcf328318d546caa1c56b342c45f3e",
+  "patchSha256": "3634429680500d820b047e676fc704412a80573386d23709c4b00ea28fef61dd",
   "draftProvenance": {
-    "sourceCommit": "c77e1a301aba6cfd09624248795c718b94da8249",
-    "archiveSha256": "0505543bce5d9acdb3b647a47af66bfc35b89931b48148c23616498a97dd7c1b",
+    "sourceCommit": "1abc1a6e7c32c8855a0fc67f715dcbb65d5b32e5",
+    "archiveSha256": "9fd767fba4850979cb31316a50faf40762817c5ebc1c21a63a217cb08eda7c09",
     "runtimeVersion": "0.18.1",
     "runtimeRevision": "0.18.1-r1-0eab31a359a7",
     "runtimeLockSha256": "0eab31a359a7707f1162d2a328371876ba89346b39c1cc20c25e0c898d529c6a",
-    "status": "draft; consumer security and final provenance pending"
+    "status": "draft; consumer installation and real-device acceptance pending"
   },
   "settingsSections": [
     "mcp",
