@@ -11,9 +11,9 @@
   "omnigent": {
     "packageName": "@woowtech/pi-omnigent-plugin",
     "packageVersion": "0.3.44-antigravity.0",
-    "adapterPatchSha256": "82b251162aff5a68daa6d6b1a1ad9daa0d2059888437860f7391772c6c8ee2cc"
+    "adapterPatchSha256": "a28c1909c9fb240705d87425700c8b44de0cefc1f3256b5deea034043efb6e16"
   },
-  "patchSha256": "3634429680500d820b047e676fc704412a80573386d23709c4b00ea28fef61dd",
+  "patchSha256": "773df5e6b0a3f1a857a4e198bd548dfbfd9fee57bee0b1e216f956773404e963",
   "draftProvenance": {
     "sourceCommit": "08f07d29b2abc38a341dbf25416c70a588f9e659",
     "archiveSha256": "0189adb5580fb21b8508b909cc36dbb3aa4ca8d4e787fcb4f062d949d12291b5",

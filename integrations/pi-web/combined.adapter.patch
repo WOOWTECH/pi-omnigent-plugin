@@ -5421,7 +5421,7 @@ index 5367458..a87c846 100644
    // MCP works without a project; its selection then lives under the bare name,
    // which no project key (always an array) can collide with.
 diff --git a/package-lock.json b/package-lock.json
-index f5926cf..e673094 100644
+index f5926cf..d676020 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -10,20 +10,21 @@
@@ -8488,9 +8488,9 @@ index f5926cf..e673094 100644
 -      "version": "3.4.13",
 -      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.13.tgz",
 -      "integrity": "sha512-2vmYIoqjze2d+kakP8S/nS5shfsl587kzwEjcGlTdiksUVgFHnFCsLYDVj/JNqJVOQZGSYBTmuycv0PodwmnMQ==",
-+      "version": "3.4.17",
-+      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz",
-+      "integrity": "sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==",
++      "version": "3.5.1",
++      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.5.1.tgz",
++      "integrity": "sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==",
        "dev": true,
        "license": "(MPL-2.0 OR Apache-2.0)",
        "optionalDependencies": {
@@ -8929,7 +8929,7 @@ index f5926cf..e673094 100644
        "license": "MIT",
        "funding": {
 diff --git a/package.json b/package.json
-index e1e903c..10f01c3 100644
+index e1e903c..f878f6f 100644
 --- a/package.json
 +++ b/package.json
 @@ -48,20 +48,21 @@
@@ -8986,7 +8986,7 @@ index e1e903c..10f01c3 100644
 +      "brace-expansion": "5.0.12",
 +      "minimatch": "11.0.10"
 +    },
-+    "dompurify": "3.4.17",
++    "dompurify": "3.5.1",
 +    "@earendil-works/pi-agent-core": "1.4.0",
 +    "@earendil-works/pi-ai": "1.4.0",
 +    "@earendil-works/pi-tui": "1.4.0",

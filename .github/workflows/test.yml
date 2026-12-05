@@ -143,6 +143,9 @@ jobs:
         working-directory: /tmp/pi-web-omnigent
       - run: npm audit --audit-level=high
         working-directory: /tmp/pi-web-omnigent
+      - name: Verify the Pi Web SDK 1.4 consumer
+        run: PI_OMNIGENT_TEST_WEB="$PWD" node --test "$GITHUB_WORKSPACE/tests/sdk14-consumer.test.mjs"
+        working-directory: /tmp/pi-web-omnigent
       - run: node --test lib/omnigent-runtime.test.mjs lib/omnigent-reload.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/omnigent/route.test.mjs components/SettingsPanel.test.mjs
         working-directory: /tmp/pi-web-omnigent
       - run: npx tsc --noEmit
@@ -153,6 +156,9 @@ jobs:
           NEXT_TELEMETRY_DISABLED: '1'
           CIRCLE_NODE_TOTAL: '3'
       - run: npx playwright install --with-deps chromium
+        working-directory: /tmp/pi-web-omnigent
+      - name: DOMPurify template reparse security regression
+        run: node "$GITHUB_WORKSPACE/tests/dompurify-security.browser.mjs" "$PWD"
         working-directory: /tmp/pi-web-omnigent
       - name: Settings-only binding and legacy-session regression (production)
         shell: bash
@@ -199,6 +205,9 @@ jobs:
       - run: npm ci --ignore-scripts --no-fund
         working-directory: /tmp/pi-web-combined
       - run: npm audit --audit-level=high --no-fund
+        working-directory: /tmp/pi-web-combined
+      - name: Verify the Pi Web SDK 1.4 consumer
+        run: PI_OMNIGENT_TEST_WEB="$PWD" node --test "$GITHUB_WORKSPACE/tests/sdk14-consumer.test.mjs"
         working-directory: /tmp/pi-web-combined
       - name: Combined settings, Agent Connect targets and actual host contract
         run: node --experimental-strip-types --test lib/paseo-*.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/plugin-paseo/route.test.mjs app/api/omnigent/route.test.mjs components/PaseoPluginPanel.behavior.test.mjs components/SettingsPanel.test.mjs lib/json-response.test.mjs app/api/sessions/runtime-route.test.mjs
@@ -247,6 +256,9 @@ jobs:
           retention-days: 30
 
       - run: npx playwright install --with-deps chromium
+        working-directory: /tmp/pi-web-combined
+      - name: DOMPurify template reparse security regression
+        run: node "$GITHUB_WORKSPACE/tests/dompurify-security.browser.mjs" "$PWD"
         working-directory: /tmp/pi-web-combined
       - name: Mobile and desktop Paseo scroll regression
         run: node e2e/paseo-mobile-scroll-runner.mjs
