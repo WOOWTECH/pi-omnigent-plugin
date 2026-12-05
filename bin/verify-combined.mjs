@@ -33,6 +33,12 @@ export function verifyCombined(paseoRoot, packageRoot = ROOT) {
   requireMatch(combined.patchSha256 === combinedSha, 'combined patch digest');
   requireMatch(ownMeta.patchSha256 === ownSha && combined.omnigent.adapterPatchSha256 === ownSha, 'Omnigent patch digest');
   requireMatch(paseoMeta.patchSha256 === paseoSha && compatible, 'Agent Connect version or patch digest');
+  const provenance = combined.draftProvenance;
+  requireMatch(provenance && /^[a-f0-9]{40}$/.test(provenance.sourceCommit || '') && /^[a-f0-9]{64}$/.test(provenance.archiveSha256 || ''), 'draft provenance');
+  let lockSha;
+  try { lockSha = sha(path.join(paseoRoot, 'runtime/package-lock.json')); } catch {}
+  requireMatch(/^[a-f0-9]{64}$/.test(provenance.runtimeLockSha256 || '') && lockSha === provenance.runtimeLockSha256, 'Agent Connect runtime lock digest');
+  requireMatch(typeof provenance.runtimeVersion === 'string' && provenance.runtimeRevision === `${provenance.runtimeVersion}-r1-${lockSha.slice(0, 12)}`, 'Agent Connect runtime revision');
   requireMatch(paseo.name === '@woowtech/pi-paseo' && combined.paseo.packageName === paseo.name, 'Agent Connect package name');
   requireMatch(combined.omnigent.packageName === own.name && combined.omnigent.packageVersion === own.version, 'Omnigent package version');
   requireMatch(JSON.stringify(combined.settingsSections) === JSON.stringify(['mcp', 'omnigent', 'paseo']), 'settings sections');

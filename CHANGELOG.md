@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.44-antigravity.0 (unpublished draft)
+
+- Pair only with Agent Connect 0.1.29-antigravity.0. Preserve the Omnigent adapter and add the Agent Connect Antigravity provider and permission-mode warning to the combined Pi Web adapter.
+- Draft contributor source and archive, plus the runtime lock and derived revision, are recorded in the combined metadata. Consumer installation security and real-device acceptance remain release blockers.
+- Preserve the existing Pi Web dependency overrides and pin the SDK's minimatch, cross-spawn, and ws consumer dependencies to the reviewed security versions. These pins apply to Pi Web's SDK 1.4.0 graph.
+- The isolated production audit reports no advisories; the full audit still reports a high-severity advisory for the existing `dompurify@3.4.17` override. Source installation and real-device acceptance remain blocked pending review.
+
 ## 0.3.43 — Stable
 
 - Pair Agent Connect 0.1.28, which runs the official Paseo 0.18.1 daemon (source `5f93b865a63a64bbacbdd9a0401c96575d726111`, archive SHA-256 `da94791ed9dad247766b5e2821736726926e78a1e747c0b90df2dbfc207f59e0`). The Agent Connect adapter patch is unchanged (`22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`), so the combined Pi Web adapter and its patch SHA-256 (`8d55d6824307023eed5ead7fa89080650d3981fae1746378db9a400fab8a9632`) are unchanged; only the paired package version moves.
