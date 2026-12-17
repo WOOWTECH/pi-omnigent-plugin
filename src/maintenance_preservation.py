@@ -28,11 +28,11 @@ import time
 HERE = Path(__file__).resolve().parent
 BUNDLE = HERE / "native-maintenance"
 TARGET = "omnigent/native/native_bridge_common.py"
-BEFORE = "2a80d492f6f844a8da0e7dbb3e8aaec396a2bbd525f6d042ddc3cf2eed6bccc6"
-AFTER = "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"
+BEFORE = "d287e48384e7e11eccdbd3571eaa5f89fb3d2ab43493478c2d86522f1d3d1b0a"
+AFTER = "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d"
 PINS = {
-    "apply_maintenance_patch.py": "98355f8dd825b1642d5bb8d4b613954de838754c3b56fa401c7ce03c0f9b24ac",
-    "source-lock.json": "3a3a30222dec807e18f785f34b1fc4201251d4ba43e005c7c8e510edb62133ab",
+    "apply_maintenance_patch.py": "8c1c5357e178473a0af5b567f35ca5926d998c7eb42e5e782eb5cbdf2d01ceef",
+    "source-lock.json": "08a081a3b2a00083e2cbcade439442fa2b66bd53ca1b63ee9710fea5a550b32b",
     "overlay/" + TARGET: AFTER,
     "console-entry.body.py": "f2356b7e212bcff63f614285750e50422de13a325ca1491e712637c998325f5b",
 }
@@ -100,7 +100,7 @@ def reviewed_applicator():
     # Execute only the exact reviewed stdlib applicator, never the SDK payload.
     exec(compile(sources["apply_maintenance_patch.py"], module.__file__, "exec"), module.__dict__)
     lock = json.loads(sources["source-lock.json"])
-    require(lock["capturedCoreVersion"] == "0.16.0", "unsupported-core-version-lock")
+    require(lock["capturedCoreVersion"] == "0.23.0", "unsupported-core-version-lock")
     return module, lock
 
 
@@ -224,7 +224,7 @@ def validate_sdk_identity(purelib, binary, version, budget):
     for name, raw in required.items():
         require(rows.get(name) == [record_digest(raw), str(len(raw))], "record-owner-or-bytes-mismatch")
     before_digest = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(BEFORE)).decode().rstrip("=")
-    require(rows.get(TARGET) == [before_digest, "8754"], "record-common-source-not-captured-core")
+    require(rows.get(TARGET) == [before_digest, "10042"], "record-common-source-not-captured-core")
     return {"distribution": "omnigent", "coreVersion": version,
             "distributionRoot": str(distribution), "pythonExecutable": sys.executable,
             "consoleScript": str(binary), "consoleScriptSha256": hashlib.sha256(script).hexdigest(),
@@ -268,7 +268,7 @@ def enforce(omnigent_bin: Path, state_dir: Path):
     # guard must require exact AFTER explicitly; never equate 'checked' to safe.
     applicator.apply(purelib, check_only=True)
     raw = read_plain(target)
-    require(hashlib.sha256(raw).hexdigest() == AFTER and len(raw) == 13872,
+    require(hashlib.sha256(raw).hexdigest() == AFTER and len(raw) == 15233,
             "installed-after-verification-failed")
     check_bytecode(target, raw)
     require(validate_sdk_identity(purelib, binary, lock["capturedCoreVersion"], budget) == identity,

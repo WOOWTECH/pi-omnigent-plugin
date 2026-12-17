@@ -36,7 +36,7 @@ jobs:
           set -euo pipefail
           python -m pip install uv==0.12.10
           uv venv --python "$(command -v python)" "$RUNNER_TEMP/omnigent-sdk"
-          uv pip install --link-mode copy --python "$RUNNER_TEMP/omnigent-sdk/bin/python" omnigent==0.16.0
+          uv pip install --link-mode copy --python "$RUNNER_TEMP/omnigent-sdk/bin/python" omnigent==0.23.0
           sdk_python="$RUNNER_TEMP/omnigent-sdk/bin/python"
           sdk_purelib="$("$sdk_python" -I -B -c "import sysconfig; print(sysconfig.get_path('purelib'))")"
           "$sdk_python" -I -B src/native-maintenance/apply_maintenance_patch.py --site-packages "$sdk_purelib" --strict
@@ -77,15 +77,16 @@ jobs:
     # The adapter (src/omnigent.py) against a real local Omnigent server instead of fakes:
     # connect, host online, resume (running and after the host died), identity mismatch,
     # disconnect, reconnect. No model, engine or external service; run.py scrubs every
-    # environment and fails the run on any egress. The adapter keeps the pinned SDK; the
-    # second server is the release production runs.
+    # environment and fails the run on any egress. The adapter keeps the pinned SDK (the
+    # release production runs); the second server is the next release, checked before
+    # production moves to it.
     name: server-contract (server ${{ matrix.server }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        server: ['0.16.0', '0.19.1']
+        server: ['0.23.0', '0.26.0']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -97,7 +98,7 @@ jobs:
           set -euo pipefail
           python -m pip install uv==0.12.10
           uv venv --python "$(command -v python)" "$RUNNER_TEMP/omnigent-sdk"
-          uv pip install --link-mode copy --python "$RUNNER_TEMP/omnigent-sdk/bin/python" omnigent==0.16.0
+          uv pip install --link-mode copy --python "$RUNNER_TEMP/omnigent-sdk/bin/python" omnigent==0.23.0
           sdk_python="$RUNNER_TEMP/omnigent-sdk/bin/python"
           sdk_purelib="$("$sdk_python" -I -B -c "import sysconfig; print(sysconfig.get_path('purelib'))")"
           "$sdk_python" -I -B src/native-maintenance/apply_maintenance_patch.py --site-packages "$sdk_purelib" --strict
@@ -107,7 +108,7 @@ jobs:
           echo "PI_OMNIGENT_PYTHON=$sdk_python" >> "$GITHUB_ENV"
           echo "PI_OMNIGENT_TEST_PYTHON=$sdk_python" >> "$GITHUB_ENV"
       - name: Separate installation for a newer server
-        if: matrix.server != '0.16.0'
+        if: matrix.server != '0.23.0'
         env:
           SERVER_VERSION: ${{ matrix.server }}
         run: |
@@ -118,7 +119,7 @@ jobs:
         env:
           SERVER_VERSION: ${{ matrix.server }}
         run: |
-          args=(--expect-sdk-version 0.16.0 --expect-server-version "$SERVER_VERSION" --logs "$RUNNER_TEMP/contract-logs")
+          args=(--expect-sdk-version 0.23.0 --expect-server-version "$SERVER_VERSION" --logs "$RUNNER_TEMP/contract-logs")
           if [[ -n "${SERVER_OMNIGENT:-}" ]]; then args+=(--server-omnigent "$SERVER_OMNIGENT"); fi
           python tests/server-contract/run.py "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

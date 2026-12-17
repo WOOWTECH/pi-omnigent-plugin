@@ -8,7 +8,7 @@ import { ensureMaintenance, MAINTENANCE_REASON } from './maintenance.mjs';
 
 // Pinned releases are changed deliberately, never resolved through "latest" at runtime.
 export const DEPENDENCY_VERSIONS = Object.freeze({
-  omnigent: '0.16.0',
+  omnigent: '0.23.0',
   uv: '0.12.10',
 });
 

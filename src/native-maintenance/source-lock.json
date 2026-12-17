@@ -1,16 +1,16 @@
 {
   "schema": "native-maintenance-preservation-source-lock-v1",
   "scope": "build-time-source-only; maintenance-veto; explicit-delete-unchanged",
-  "capturedCoreVersion": "0.16.0",
-  "imageConfig": "sha256:5164e41f68e9b3917dd81f56a4095239dae67c1646cb01b92e7f7e597d4ac0a7",
+  "capturedCoreVersion": "0.23.0",
   "files": [
     {
       "target": "omnigent/native/native_bridge_common.py",
-      "beforeSha256": "2a80d492f6f844a8da0e7dbb3e8aaec396a2bbd525f6d042ddc3cf2eed6bccc6",
-      "afterSha256": "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962",
-      "beforeBytes": 8754,
-      "afterBytes": 13872,
+      "beforeSha256": "d287e48384e7e11eccdbd3571eaa5f89fb3d2ab43493478c2d86522f1d3d1b0a",
+      "afterSha256": "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d",
+      "beforeBytes": 10042,
+      "afterBytes": 15233,
       "payload": "overlay/omnigent/native/native_bridge_common.py"
     }
-  ]
+  ],
+  "capturedFrom": "PyPI wheel omnigent==0.23.0, installed with uv on Python 3.12"
 }

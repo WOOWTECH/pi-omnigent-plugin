@@ -15,7 +15,7 @@ import types
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-AFTER = "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"
+AFTER = "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d"
 TREE = ast.parse((ROOT / "src/omnigent.py").read_text())
 ORIGINAL_CLASS = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == "Plugin")
 
@@ -28,7 +28,7 @@ class AdapterGuardTests(unittest.TestCase):
         self.events = []
         self.proof = {"schema": "plugin-native-maintenance-preservation/v2", "ok": True,
                       "state": "verified", "sourceSha256": AFTER, "sdkImported": False,
-                      "distribution": "omnigent", "coreVersion": "0.16.0",
+                      "distribution": "omnigent", "coreVersion": "0.23.0",
                       "consoleEntryPoint": "omnigent.cli:main", "consoleScriptValidated": True,
                       "pythonExecutable": sys.executable, "consoleScript": str(self.directory / "omnigent"),
                       "consoleScriptSha256": "a" * 64}
@@ -181,7 +181,7 @@ class IdentityReadBoundsTests(unittest.TestCase):
         stream = Stream()
         with patch.object(guard.os, 'scandir', return_value=stream) as scan:
             with self.assertRaises(guard.PreservationRequired):
-                guard.distribution_identity(self.root, '0.16.0', guard.IdentityBudget())
+                guard.distribution_identity(self.root, '0.23.0', guard.IdentityBudget())
         self.assertEqual(stream.count, 8193)
         self.assertIsInstance(scan.call_args.args[0], int)
 
@@ -199,7 +199,7 @@ class IdentityReadBoundsTests(unittest.TestCase):
         with patch.object(guard.time, 'monotonic', side_effect=iter(range(10000))), \
                 patch.object(guard.os, 'scandir', return_value=stream):
             with self.assertRaises(guard.PreservationRequired):
-                guard.distribution_identity(self.root, '0.16.0', guard.IdentityBudget())
+                guard.distribution_identity(self.root, '0.23.0', guard.IdentityBudget())
         self.assertEqual(stream.count, 11)
 
     def test_stable_console_read_rejects_replaced_path_identity(self):

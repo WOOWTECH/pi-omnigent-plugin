@@ -11,7 +11,7 @@ function available(name, version, directory = '/image/bin') {
 function absent() { return { available: false, path: null }; }
 function complete() {
   return {
-    omnigent: { ...available('omnigent', '0.16.0', '/usr/local/bin'), python: '/opt/omnigent/venv/bin/python' },
+    omnigent: { ...available('omnigent', '0.23.0', '/usr/local/bin'), python: '/opt/omnigent/venv/bin/python' },
     claude: available('claude', '2.1.0'), codex: available('codex', '0.100.0'), pi: available('pi', '0.70.0'),
     uv: available('uv', '0.9.0'), python: available('python3', '3.12.0'),
     tmux: available('tmux', '3.3a'), bwrap: available('bwrap', '0.11.0'),
@@ -133,7 +133,7 @@ test('installs only missing Omnigent with exact argv and leaves absent engines u
   assert.deepEqual(result.installedEngines, []);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].command, '/image/bin/uv');
-  assert.deepEqual(calls[0].args, ['tool', 'install', '--python', '3.12', 'omnigent==0.16.0']);
+  assert.deepEqual(calls[0].args, ['tool', 'install', '--python', '3.12', 'omnigent==0.23.0']);
   assert.equal(calls[0].settings.env.UV_CACHE_DIR, path.join(directory, 'uv-cache'));
   assert.equal(calls[0].settings.env.UV_TOOL_DIR, path.join(directory, 'uv', 'tools'));
   assert.equal(calls[0].settings.env.UV_TOOL_BIN_DIR, path.join(directory, 'bin'));
@@ -166,16 +166,16 @@ test('uses uv force only for a managed Omnigent update', async t => {
   const calls = [];
   const result = await installDependencies(options(directory, {
     update: true, discover: async () => structuredClone(snapshot),
-    run: async (command, args) => { calls.push({ command, args }); snapshot.omnigent.version = '0.16.0'; return { code: 0 }; },
+    run: async (command, args) => { calls.push({ command, args }); snapshot.omnigent.version = '0.23.0'; return { code: 0 }; },
   }));
   assert.equal(result.ok, true);
-  assert.deepEqual(calls[0].args, ['tool', 'install', '--python', '3.12', '--force', 'omnigent==0.16.0']);
+  assert.deepEqual(calls[0].args, ['tool', 'install', '--python', '3.12', '--force', 'omnigent==0.23.0']);
 });
 
 test('rejects shell syntax and nonexact versions before discovery or execution', async t => {
   const directory = await isolated(t);
   for (const [key, value] of [
-    ['PI_OMNIGENT_VERSION', '0.16.0; touch /tmp/injected'],
+    ['PI_OMNIGENT_VERSION', '0.23.0; touch /tmp/injected'],
     ['PI_OMNIGENT_VERSION', '$(id)'],
     ['PI_OMNIGENT_UV_VERSION', '0.12.10; id'],
   ]) {
@@ -343,7 +343,7 @@ test('the adapter executes the same engine that discovery found when Omnigent li
   const directory = await isolated(t);
   const userBin = path.join(directory, 'user-bin'), imageBin = path.join(directory, 'image-bin');
   await mkdir(userBin); await mkdir(imageBin);
-  for (const [bin, name, version] of [[userBin, 'claude', '2.1.292'], [imageBin, 'claude', '2.1.296'], [imageBin, 'omnigent', '0.16.0']]) {
+  for (const [bin, name, version] of [[userBin, 'claude', '2.1.292'], [imageBin, 'claude', '2.1.296'], [imageBin, 'omnigent', '0.23.0']]) {
     await writeFile(path.join(bin, name), `#!${process.execPath}\nprocess.stdout.write('${name} ${version}');\n`, { mode: 0o700 });
   }
   const env = { HOME: directory, PATH: [userBin, imageBin].join(path.delimiter), PI_OMNIGENT_BIN: path.join(imageBin, 'omnigent') };
@@ -368,13 +368,13 @@ test('discovers explicit custom binaries in parallel and finds embedded Omnigent
   const directory = await isolated(t);
   const bin = path.join(directory, 'bin');
   await mkdir(bin);
-  for (const [name, version] of Object.entries({ omnigent: '0.16.0', claude: '2.1.296', codex: '0.162.1', pi: '1.1.0', uv: '0.9.0', python: '3.12.0', python3: '3.12.0', tmux: '3.3a', bwrap: '0.11.0', npm: '10.9.0' })) {
+  for (const [name, version] of Object.entries({ omnigent: '0.23.0', claude: '2.1.296', codex: '0.162.1', pi: '1.1.0', uv: '0.9.0', python: '3.12.0', python3: '3.12.0', tmux: '3.3a', bwrap: '0.11.0', npm: '10.9.0' })) {
     await writeFile(path.join(bin, name), `#!${process.execPath}\nprocess.stdout.write('${name} ${version}');\n`, { mode: 0o700 });
   }
   const input = { PATH: bin, HOME: directory, PI_OMNIGENT_BIN: path.join(bin, 'omnigent') };
   const result = await discover(input);
   for (const name of ['omnigent', 'claude', 'codex', 'pi', 'uv', 'python', 'tmux', 'bwrap', 'npm', 'node']) assert.equal(result[name].available, true, `${name} must be discovered`);
-  assert.equal(result.omnigent.version, '0.16.0');
+  assert.equal(result.omnigent.version, '0.23.0');
   assert.equal(result.omnigent.python, path.join(bin, 'python'));
   assert.equal(result.codex.path, path.join(bin, 'codex'));
   assert.equal(result.tmux.version, '3.3a');
@@ -428,7 +428,7 @@ test('bootstraps pinned uv with Python pip into the plugin directory before inst
     run: async (command, args, settings) => {
       calls.push({ command, args, settings });
       if (args[0] === '-m' && args[2] === 'install') snapshot.uv = available('uv', '0.12.10', path.join(directory, 'bootstrap', 'bin'));
-      else if (args[0] === 'tool') snapshot.omnigent = available('omnigent', '0.16.0', path.join(directory, 'bin'));
+      else if (args[0] === 'tool') snapshot.omnigent = available('omnigent', '0.23.0', path.join(directory, 'bin'));
       return { code: 0 };
     },
   }));
@@ -444,7 +444,7 @@ test('bootstraps pinned uv with Python pip into the plugin directory before inst
   assert.equal(calls[1].settings.env.PIP_NO_INPUT, '1');
   assert.equal(calls[1].settings.env.PIP_DISABLE_PIP_VERSION_CHECK, '1');
   assert.equal(calls[2].command, path.join(directory, 'bootstrap', 'bin', 'uv'));
-  assert.deepEqual(calls[2].args, ['tool', 'install', '--python', '3.12', 'omnigent==0.16.0']);
+  assert.deepEqual(calls[2].args, ['tool', 'install', '--python', '3.12', 'omnigent==0.23.0']);
   assert.ok(calls[2].settings.env.PATH.includes(path.join(directory, 'bootstrap', 'bin')));
   assert.deepEqual(result.steps.map(step => [step.dependency, step.status]), [['uv', 'started'], ['uv', 'completed'], ['omnigent', 'started'], ['omnigent', 'completed']]);
 });
@@ -458,7 +458,7 @@ test('uses a validated exact custom uv bootstrap version', async t => {
     discover: async () => structuredClone(snapshot),
     run: async (command, args) => {
       if (args[2] === 'install') { received = args; snapshot.uv = available('uv', '0.13.0', path.join(directory, 'bootstrap', 'bin')); }
-      else if (args[0] === 'tool') snapshot.omnigent = available('omnigent', '0.16.0', path.join(directory, 'bin'));
+      else if (args[0] === 'tool') snapshot.omnigent = available('omnigent', '0.23.0', path.join(directory, 'bin'));
       return { code: 0 };
     },
   }));
@@ -585,7 +585,7 @@ for (const update of [false, true]) {
   for (const ambient of [undefined, 'hardlink', 'symlink', 'clone']) {
     test(`managed ${update ? 'force update' : 'fresh install'} isolates SDK files when ambient link mode is ${ambient}`, async t => {
       const directory = await isolated(t), snapshot = complete(), calls = [];
-      snapshot.omnigent = update ? available('omnigent', '0.16.0', path.join(directory, 'bin')) : absent();
+      snapshot.omnigent = update ? available('omnigent', '0.23.0', path.join(directory, 'bin')) : absent();
       const env = { PATH: '/image/bin', ...(ambient === undefined ? {} : { UV_LINK_MODE: ambient }) };
       const original = { ...env };
       const result = await installDependencies(options(directory, {
@@ -593,7 +593,7 @@ for (const update of [false, true]) {
         run: async (command, args, settings) => {
           calls.push({ command, args, settings });
           assert.equal(settings.env.UV_LINK_MODE, 'copy');
-          snapshot.omnigent = available('omnigent', '0.16.0', path.join(directory, 'bin'));
+          snapshot.omnigent = available('omnigent', '0.23.0', path.join(directory, 'bin'));
           return { code: 0 };
         },
       }));

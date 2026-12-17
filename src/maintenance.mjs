@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-export const MAINTENANCE_AFTER_SHA256 = '68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962';
+export const MAINTENANCE_AFTER_SHA256 = '1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d';
 // A reason is a fixed token (the guard's own refusal or one of the fallbacks
 // below), never raw guard output, paths or OS messages.
 export const MAINTENANCE_REASON = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -31,7 +31,7 @@ export async function ensureMaintenance(entry, { stateDir, env, run }) {
     if (value?.schema !== 'plugin-native-maintenance-preservation/v2' || value.ok !== true
         || !['applied', 'verified'].includes(value.state) || value.sourceSha256 !== MAINTENANCE_AFTER_SHA256
         || value.sdkImported !== false || !path.isAbsolute(value.purelib || '')
-        || value.distribution !== 'omnigent' || value.coreVersion !== '0.16.0'
+        || value.distribution !== 'omnigent' || value.coreVersion !== '0.23.0'
         || value.consoleEntryPoint !== 'omnigent.cli:main' || value.consoleScriptValidated !== true
         || value.pythonExecutable !== entry.python || !path.isAbsolute(value.consoleScript || '')
         || !/^[a-f0-9]{64}$/.test(value.consoleScriptSha256 || '')) return failure('unexpected-guard-result');

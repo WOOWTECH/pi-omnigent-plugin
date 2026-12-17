@@ -735,9 +735,9 @@ class Plugin:
             reason = "unexpected-guard-result"
             proof = json.loads(checked.stdout)
             if (not isinstance(proof, dict) or proof.get("schema") != "plugin-native-maintenance-preservation/v2" or proof.get("ok") is not True
-                    or proof.get("sourceSha256") != "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"
+                    or proof.get("sourceSha256") != "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d"
                     or proof.get("state") not in ("applied", "verified") or proof.get("sdkImported") is not False
-                    or proof.get("distribution") != "omnigent" or proof.get("coreVersion") != "0.16.0"
+                    or proof.get("distribution") != "omnigent" or proof.get("coreVersion") != "0.23.0"
                     or proof.get("consoleEntryPoint") != "omnigent.cli:main"
                     or proof.get("consoleScriptValidated") is not True
                     or proof.get("pythonExecutable") != sys.executable

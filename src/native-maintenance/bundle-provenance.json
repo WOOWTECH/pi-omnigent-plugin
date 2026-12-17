@@ -1,20 +1,20 @@
 {
   "schema": "plugin-native-maintenance-bundle-provenance/v1",
-  "bundleSha256": "f9ab01b40c9e72d3110c67b3735deb740e9a07416a86d2e01bd9f7c7d9a60739",
-  "bundleManifestSha256": "1b5341f48184336fb5697f258340ec541f80abf3440765234a0d2aecc9d766f4",
-  "sourceLockSha256": "3a3a30222dec807e18f785f34b1fc4201251d4ba43e005c7c8e510edb62133ab",
+  "bundleManifestSha256": "81022ea315394614626d81fd61ebabbfb7fcb5858ae77d0778cdf05a9fae87a8",
+  "sourceLockSha256": "08a081a3b2a00083e2cbcade439442fa2b66bd53ca1b63ee9710fea5a550b32b",
   "files": {
     "src/native-maintenance/apply_maintenance_patch.py": {
       "bytes": 5949,
-      "sha256": "98355f8dd825b1642d5bb8d4b613954de838754c3b56fa401c7ce03c0f9b24ac"
+      "sha256": "8c1c5357e178473a0af5b567f35ca5926d998c7eb42e5e782eb5cbdf2d01ceef"
     },
     "src/native-maintenance/source-lock.json": {
-      "bytes": 663,
-      "sha256": "3a3a30222dec807e18f785f34b1fc4201251d4ba43e005c7c8e510edb62133ab"
+      "bytes": 655,
+      "sha256": "08a081a3b2a00083e2cbcade439442fa2b66bd53ca1b63ee9710fea5a550b32b"
     },
     "src/native-maintenance/overlay/omnigent/native/native_bridge_common.py": {
-      "bytes": 13872,
-      "sha256": "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"
+      "bytes": 15233,
+      "sha256": "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d"
     }
-  }
+  },
+  "bundleManifest": "sha256 of the files object serialized as JSON with sorted keys and no spaces"
 }

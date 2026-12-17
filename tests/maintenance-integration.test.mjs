@@ -25,15 +25,15 @@ async function writable(directory) {
   }
 }
 async function fixtureRecord(f) {
-  const distribution = path.join(f.purelib, 'omnigent-0.16.0.dist-info');
+  const distribution = path.join(f.purelib, 'omnigent-0.23.0.dist-info');
   const rows = [];
   for (const relative of ['omnigent/__init__.py', 'omnigent/cli.py',
-    'omnigent-0.16.0.dist-info/METADATA', 'omnigent-0.16.0.dist-info/entry_points.txt', path.relative(f.purelib, f.binary)]) {
+    'omnigent-0.23.0.dist-info/METADATA', 'omnigent-0.23.0.dist-info/entry_points.txt', path.relative(f.purelib, f.binary)]) {
     const raw = await fs.readFile(path.resolve(f.purelib, relative));
     rows.push([relative.split(path.sep).join('/'), 'sha256=' + createHash('sha256').update(raw).digest('base64url'), String(raw.length)]);
   }
   rows.push([targetRelative, 'sha256=' + createHash('sha256').update(before).digest('base64url'), String(before.length)]);
-  rows.push(['omnigent-0.16.0.dist-info/RECORD', '', '']);
+  rows.push(['omnigent-0.23.0.dist-info/RECORD', '', '']);
   await fs.writeFile(path.join(distribution, 'RECORD'), rows.map(row => row.join(',')).join('\n') + '\n');
 }
 async function fixture(t, { managed = true, source = before } = {}) {
@@ -54,12 +54,12 @@ async function fixture(t, { managed = true, source = before } = {}) {
   const binary = path.join(tool, 'bin/omnigent');
   await fs.writeFile(binary, Buffer.concat([Buffer.from(`#!${python}\n`), consoleBody]), { mode: 0o700 });
   await fs.writeFile(path.join(purelib, 'omnigent/cli.py'), "raise AssertionError('SDK_IMPORT_FORBIDDEN_IN_SYNTHETIC_TEST')\n");
-  const distribution = path.join(purelib, 'omnigent-0.16.0.dist-info');
+  const distribution = path.join(purelib, 'omnigent-0.23.0.dist-info');
   await fs.mkdir(distribution);
   await fs.writeFile(path.join(distribution, 'METADATA'), coreMetadata);
   await fs.writeFile(path.join(distribution, 'entry_points.txt'), entryMetadata);
   await fixtureRecord({ purelib, binary });
-  const entry = { available: true, path: binary, python, version: '0.16.0' };
+  const entry = { available: true, path: binary, python, version: '0.23.0' };
   return { directory, stateDir, tool, purelib, target, binary, python, entry,
     env: { PATH: process.env.PATH, HOME: directory },
     check(extra = {}) { return ensureMaintenance(entry, { stateDir, env: this.env, run: runCommand, ...extra }); } };
@@ -85,7 +85,7 @@ function installOptions(f, extra) {
 }
 
 test('locked fixture and payload are the exact reviewed before/after bytes', () => {
-  assert.equal(sha(before), '2a80d492f6f844a8da0e7dbb3e8aaec396a2bbd525f6d042ddc3cf2eed6bccc6');
+  assert.equal(sha(before), 'd287e48384e7e11eccdbd3571eaa5f89fb3d2ab43493478c2d86522f1d3d1b0a');
   assert.equal(sha(after), MAINTENANCE_AFTER_SHA256);
 });
 test('selected managed Python patches known-before and compiles checked-hash caches without SDK import', async t => {
@@ -148,7 +148,7 @@ test('discover selects the SDK-adjacent Python and its own purelib is guarded', 
   const f = await fixture(t, { source: after, managed: false });
   const tools = await discover({ HOME: f.directory, PATH: path.dirname(f.binary), PI_OMNIGENT_BIN: f.binary }, { cacheMs: 0,
     run: (command, args, options) => command === f.binary
-      ? Promise.resolve({ code: 0, stdout: 'omnigent 0.16.0', stderr: '' })
+      ? Promise.resolve({ code: 0, stdout: 'omnigent 0.23.0', stderr: '' })
       : runCommand(command, args, options) });
   assert.equal(tools.omnigent.python, f.python);
   const selected = await ensureMaintenance(tools.omnigent, { stateDir: f.stateDir, env: f.env, run: runCommand });
@@ -166,7 +166,7 @@ test('fresh uv installation is guarded immediately before installer success', as
   }));
   assert.equal(result.ok, true); assert.equal(result.maintenancePreservation.state, 'applied');
   assert.equal(calls.length, 2); assert.equal(calls[0].command, '/synthetic/uv');
-  assert.deepEqual(calls[0].args, ['tool', 'install', '--python', '3.12', 'omnigent==0.16.0']);
+  assert.deepEqual(calls[0].args, ['tool', 'install', '--python', '3.12', 'omnigent==0.23.0']);
   assert.equal(calls[1].command, f.python); assert.deepEqual(await fs.readFile(f.target), after);
 });
 test('managed force-update is guarded after replacement without changing engine install policy', async t => {
@@ -212,7 +212,7 @@ test('missing selected Python cannot fall back to a system interpreter', async (
 test('guard errors, malformed proofs, wrong pins and timeout all fail closed without raw diagnostics', async () => {
   const valid = { schema: 'plugin-native-maintenance-preservation/v2', ok: true, state: 'verified',
     sourceSha256: MAINTENANCE_AFTER_SHA256, purelib: '/own/purelib', sdkImported: false,
-    distribution: 'omnigent', coreVersion: '0.16.0', consoleEntryPoint: 'omnigent.cli:main',
+    distribution: 'omnigent', coreVersion: '0.23.0', consoleEntryPoint: 'omnigent.cli:main',
     consoleScriptValidated: true, pythonExecutable: '/sdk/bin/python', consoleScript: '/sdk/bin/omnigent',
     consoleScriptSha256: 'a'.repeat(64) };
   const entry = { available: true, path: '/sdk/bin/omnigent', python: '/sdk/bin/python' };
@@ -266,7 +266,10 @@ test('package explicitly includes exact runtime payload files; brand/version and
   const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json')));
   assert.equal(pkg.name, '@woowtech/pi-omnigent-plugin'); assert.equal(pkg.version, '0.3.44-antigravity.0');
   const provenance = JSON.parse(await fs.readFile(path.join(root, 'src/native-maintenance/bundle-provenance.json')));
-  assert.equal(provenance.bundleSha256, 'f9ab01b40c9e72d3110c67b3735deb740e9a07416a86d2e01bd9f7c7d9a60739');
+  const manifest = JSON.stringify(Object.fromEntries(Object.keys(provenance.files).sort()
+    .map(name => [name, { bytes: provenance.files[name].bytes, sha256: provenance.files[name].sha256 }])));
+  assert.equal(sha(Buffer.from(manifest)), provenance.bundleManifestSha256);
+  assert.equal(provenance.bundleManifestSha256, '81022ea315394614626d81fd61ebabbfb7fcb5858ae77d0778cdf05a9fae87a8');
   for (const [name, record] of Object.entries(provenance.files)) {
     assert.ok(pkg.files.includes(name), name); const raw = await fs.readFile(path.join(root, name));
     assert.equal(raw.length, record.bytes); assert.equal(sha(raw), record.sha256);
@@ -279,21 +282,21 @@ test('package explicitly includes exact runtime payload files; brand/version and
 });
 
 const invalidIdentityCases = [
-  ['missing metadata', async f => fs.rm(path.join(f.purelib, 'omnigent-0.16.0.dist-info'), { recursive: true })],
-  ['wrong version metadata', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.16.0.dist-info/METADATA'), coreMetadata.toString().replace('Version: 0.16.0', 'Version: 9.9.9'))],
-  ['wrong distribution metadata', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.16.0.dist-info/METADATA'), coreMetadata.toString().replace('Name: omnigent\n', 'Name: foreign-sdk\n'))],
-  ['ambiguous duplicate metadata', async f => fs.cp(path.join(f.purelib, 'omnigent-0.16.0.dist-info'), path.join(f.purelib, 'foreign-core-0.16.0.dist-info'), { recursive: true })],
-  ['foreign metadata directory name', async f => fs.rename(path.join(f.purelib, 'omnigent-0.16.0.dist-info'), path.join(f.purelib, 'foreign-0.16.0.dist-info'))],
-  ['duplicate version headers', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.16.0.dist-info/METADATA'), 'Metadata-Version: 2.4\nName: omnigent\nVersion: 0.16.0\nVersion: 9.9.9\n\n')],
-  ['foreign console entry declaration', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.16.0.dist-info/entry_points.txt'), '[console_scripts]\nomnigent = foreign.cli:main\n')],
-  ['missing RECORD ownership', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.16.0.dist-info/RECORD'), '')],
+  ['missing metadata', async f => fs.rm(path.join(f.purelib, 'omnigent-0.23.0.dist-info'), { recursive: true })],
+  ['wrong version metadata', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.23.0.dist-info/METADATA'), coreMetadata.toString().replace('Version: 0.23.0', 'Version: 9.9.9'))],
+  ['wrong distribution metadata', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.23.0.dist-info/METADATA'), coreMetadata.toString().replace('Name: omnigent\n', 'Name: foreign-sdk\n'))],
+  ['ambiguous duplicate metadata', async f => fs.cp(path.join(f.purelib, 'omnigent-0.23.0.dist-info'), path.join(f.purelib, 'foreign-core-0.23.0.dist-info'), { recursive: true })],
+  ['foreign metadata directory name', async f => fs.rename(path.join(f.purelib, 'omnigent-0.23.0.dist-info'), path.join(f.purelib, 'foreign-0.23.0.dist-info'))],
+  ['duplicate version headers', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.23.0.dist-info/METADATA'), 'Metadata-Version: 2.4\nName: omnigent\nVersion: 0.23.0\nVersion: 9.9.9\n\n')],
+  ['foreign console entry declaration', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.23.0.dist-info/entry_points.txt'), '[console_scripts]\nomnigent = foreign.cli:main\n')],
+  ['missing RECORD ownership', async f => fs.writeFile(path.join(f.purelib, 'omnigent-0.23.0.dist-info/RECORD'), '')],
   ['foreign common RECORD path', async f => {
-    const p = path.join(f.purelib, 'omnigent-0.16.0.dist-info/RECORD');
+    const p = path.join(f.purelib, 'omnigent-0.23.0.dist-info/RECORD');
     await fs.writeFile(p, (await fs.readFile(p, 'utf8')).replace(targetRelative, '../foreign/native_bridge_common.py'));
   }],
   ['wrong CLI RECORD bytes', async f => fs.appendFile(path.join(f.purelib, 'omnigent/cli.py'), '# unrecorded drift\n')],
   ['metadata symlink to foreign root', async f => {
-    const p = path.join(f.purelib, 'omnigent-0.16.0.dist-info/METADATA'), foreign = path.join(f.directory, 'foreign-METADATA');
+    const p = path.join(f.purelib, 'omnigent-0.23.0.dist-info/METADATA'), foreign = path.join(f.directory, 'foreign-METADATA');
     await fs.copyFile(p, foreign); await fs.unlink(p); await fs.symlink(foreign, p);
   }],
   ['package root symlink', async f => {
@@ -322,7 +325,7 @@ for (const source of [before, after]) {
 test('correct managed launcher symlink binds the resolved reviewed SDK script and metadata', async t => {
   const f = await fixture(t); const link = path.join(f.stateDir, 'bin/omnigent');
   await fs.mkdir(path.dirname(link), { recursive: true }); await fs.symlink(f.binary, link); f.entry.path = link;
-  const proof = await f.check(); assert.equal(proof.ok, true); assert.equal(proof.coreVersion, '0.16.0');
+  const proof = await f.check(); assert.equal(proof.ok, true); assert.equal(proof.coreVersion, '0.23.0');
   assert.equal(proof.consoleScriptValidated, true); assert.deepEqual(await fs.readFile(f.target), after);
 });
 

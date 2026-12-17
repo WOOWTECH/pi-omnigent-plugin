@@ -18,7 +18,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 TARGET = "omnigent/native/native_bridge_common.py"
-BEFORE_SHA256 = "2a80d492f6f844a8da0e7dbb3e8aaec396a2bbd525f6d042ddc3cf2eed6bccc6"
+BEFORE_SHA256 = "d287e48384e7e11eccdbd3571eaa5f89fb3d2ab43493478c2d86522f1d3d1b0a"
 
 
 class PatchRefused(RuntimeError):
