@@ -45,8 +45,23 @@ jobs:
           echo "PI_OMNIGENT_BIN=$RUNNER_TEMP/omnigent-sdk/bin/omnigent" >> "$GITHUB_ENV"
           echo "PI_OMNIGENT_PYTHON=$sdk_python" >> "$GITHUB_ENV"
           echo "PI_OMNIGENT_TEST_PYTHON=$sdk_python" >> "$GITHUB_ENV"
+      - name: Contract tests against the real Omnigent 0.23.0
+        # What the plugin relies on in the package it pins, read from the installed copy: the guard's
+        # overlay against the real maintenance sweep (stock loses conversations, the overlay does not),
+        # the SDK names the adapter imports, the native bridges' refusal of a symlinked data directory,
+        # and the workspace API staying off without its optional extra. Fails, instead of skipping, if
+        # the pinned SDK is not what this Python has installed.
+        shell: bash
+        env:
+          PI_OMNIGENT_REQUIRE_SDK: '1'
+        run: |
+          set -euo pipefail
+          "$PI_OMNIGENT_TEST_PYTHON" -B -m unittest discover -s tests -p 'test_native_guard_behaviour.py' -v
+          "$PI_OMNIGENT_TEST_PYTHON" -B -m unittest discover -s tests -p 'test_omnigent_contract.py' -v
       - name: Node and Python tests on the runner
         shell: bash
+        env:
+          PI_OMNIGENT_REQUIRE_SDK: '1'
         run: |
           tests=()
           for file in tests/*.test.mjs; do
