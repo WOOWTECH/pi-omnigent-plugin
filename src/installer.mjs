@@ -5,7 +5,9 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { probeTimeoutMs } from './common.mjs';
 import { ensureMaintenance, MAINTENANCE_REASON } from './maintenance.mjs';
-import { isManaged, lowDisk, managedToolDir, omnigentDrift, toolInUse } from './upgrade.mjs';
+import { isManaged, managedDamage, managedToolDir, omnigentDrift, replacementShortage, settleToolIdle } from './upgrade.mjs';
+import { clearAttempt, recentFailure, recoverInterrupted, startReplacement, summarizeUvError, writeAttempt } from './replace.mjs';
+import { upgradeSentence } from './upgrade-text.mjs';
 
 // Pinned releases are changed deliberately, never resolved through "latest" at runtime.
 export const DEPENDENCY_VERSIONS = Object.freeze({
@@ -191,6 +193,12 @@ function versionAtLeast(actual, minimum) {
   return true;
 }
 
+/** The same MAJOR.MINOR.PATCH (the probe reads no pre-release suffix, so neither side's is compared). */
+function sameRelease(actual, wanted) {
+  const left = /^(\d+)\.(\d+)\.(\d+)/.exec(String(actual ?? ''))?.slice(1, 4).join('.');
+  return left !== undefined && left === /^(\d+)\.(\d+)\.(\d+)/.exec(String(wanted ?? ''))?.slice(1, 4).join('.');
+}
+
 function blankDiscovery() {
   return Object.fromEntries(DISCOVERY_NAMES.map(name => [name, { available: false, path: null }]));
 }
@@ -209,7 +217,18 @@ export function maintenanceIssue(reason) {
   return `${base} Use the reviewed SDK source and retry.`;
 }
 
-export async function installDependencies({ update = false, env = process.env, home, stateDir, run = runCommand, discover: find = discover, platform = process.platform, arch = process.arch, onProgress, fresh = false, maintenance = ensureMaintenance, inUse = toolInUse, diskLow = lowDisk } = {}) {
+export async function installDependencies(options = {}) {
+  // An exception that nobody expected, between setting the old copy aside and judging the new one, must not
+  // leave the host without an Omnigent either: the old copy goes back before the exception goes on.
+  const hold = { swap: null };
+  try { return await installOnce(options, hold); }
+  catch (error) {
+    if (hold.swap) { try { await hold.swap.rollback(); } catch { /* the next start's recovery finishes it */ } }
+    throw error;
+  }
+}
+
+async function installOnce({ update = false, env = process.env, home, stateDir, run = runCommand, discover: find = discover, platform = process.platform, arch = process.arch, onProgress, fresh = false, maintenance = ensureMaintenance, inUse = settleToolIdle, diskLow = replacementShortage, hostStopped = false } = {}, hold) {
   env = environment(env);
   home = path.resolve(home || env.HOME || homedir());
   stateDir = path.resolve(stateDir || env.PI_OMNIGENT_STATE_DIR || defaultStateDir(env, home));
@@ -240,27 +259,58 @@ export async function installDependencies({ update = false, env = process.env, h
     if (!SIMPLE_SEMVER.test(versions[name])) issues.push(`${key} must be an exact version such as ${DEPENDENCY_VERSIONS[name]}.`);
   }
   if (issues.length) return result();
+  // A replacement that was interrupted (the process was killed, the machine restarted) left the old copy
+  // beside the tool directory: finish it before anything else looks at the installation.
+  const recovery = await recoverInterrupted({ stateDir, run, verifyLive: async () => {
+    const found = { ...blankDiscovery(), ...await find(env, { fresh: true }) };
+    if (!found.omnigent?.available || !sameRelease(found.omnigent.version, versions.omnigent)) return false;
+    return (await maintenance(found.omnigent, { stateDir, env, run }))?.ok === true;
+  } });
+  if (recovery.state === 'busy') {
+    issues.push('Omnigent is being replaced by another process (uv is still working in the plugin\'s tool folder). Try again in a minute; pi-omnigent repair finishes or undoes an interrupted replacement.');
+    return result();
+  }
+  if (recovery.state === 'failed') {
+    issues.push(`An interrupted replacement of Omnigent could not be undone (${recovery.detail}). The old copy is kept beside the tool folder; fix the cause, then run pi-omnigent repair.`);
+    return result();
+  }
+  if (recovery.state !== 'none') report('omnigent', 'recovery', recovery.state);
   discovery = { ...blankDiscovery(), ...await find(env, { fresh }) };
   const needs = name => !discovery[name]?.available || (update && isManaged(discovery[name], stateDir));
   let needsOmnigent = needs('omnigent');
-  // The plugin's own Omnigent that is not the pinned version is replaced (uv --force, copy mode) so
-  // that hosts run the version the server runs. It is replaced only when nothing runs from it: a
-  // running host keeps serving the old files and the upgrade stays pending (OMNIGENT_UPGRADE_PENDING)
-  // until `pi-omnigent repair --update`, which stops the plugin's host first. An explicit update
-  // follows the same rule, and a refusal there is an issue, because the person asked for the change.
-  // A newer managed Omnigent than the pin is never replaced without that explicit update.
+  // The plugin's own Omnigent that is not the pinned version -- or whose copy is damaged -- is replaced (uv
+  // --force, copy mode) so that hosts run the version the server runs and the maintenance guard can read
+  // it. It is replaced only when nothing runs from it: a running host keeps serving the old files and the
+  // upgrade stays pending (OMNIGENT_UPGRADE_PENDING) until `pi-omnigent repair --update`, which stops the
+  // plugin's host first. An explicit update follows the same rule, and a refusal there is an issue,
+  // because the person asked for the change. A newer managed Omnigent than the pin is never replaced
+  // without that explicit update. The replacement itself cannot leave the host without an Omnigent
+  // (replace.mjs): the packages are fetched first, the old copy is set aside and only dropped once the
+  // new one passed the guard and reports the wanted version.
   const drift = omnigentDrift(discovery.omnigent, stateDir, versions.omnigent);
-  if (discovery.omnigent?.available && isManaged(discovery.omnigent, stateDir) && (update || drift)) {
-    const blocked = drift?.newer && !update ? 'newer-installed'
-      : diskLow(stateDir) ? 'low-disk'
-      : (await inUse(managedToolDir(stateDir), { run })).inUse ? 'in-use' : null;
+  const damage = managedDamage(discovery.omnigent, stateDir);
+  const before = String(discovery.omnigent?.version ?? '');
+  if (discovery.omnigent?.available && isManaged(discovery.omnigent, stateDir) && (update || drift || damage)) {
+    let blocked = null, why = {};
+    const failed = !update && recentFailure(stateDir, { from: before, to: versions.omnigent });
+    if (drift?.newer && !update) blocked = 'newer-installed';
+    else if (failed) { blocked = failed.reason; why = { detail: failed.detail }; }
+    else {
+      const shortage = await diskLow(stateDir, { run });
+      if (shortage) { blocked = 'low-disk'; why = typeof shortage === 'object' ? { free: shortage.free, needed: shortage.needed } : {}; }
+      else {
+        const busy = await inUse(managedToolDir(stateDir), { run, waitForHost: hostStopped });
+        if (busy?.inUse) {
+          blocked = 'in-use';
+          why = { ...(busy.blockers ? { blockers: busy.blockers } : {}), ...(busy.blockerCount ? { blockerCount: busy.blockerCount } : {}), ...(busy.known === false ? { known: false } : {}) };
+        }
+      }
+    }
     if (blocked) {
       needsOmnigent = false;
-      upgrade = { state: 'pending', from: String(discovery.omnigent.version ?? ''), to: versions.omnigent, reason: blocked };
+      upgrade = { state: 'pending', from: before, to: versions.omnigent, reason: blocked, ...(damage ? { damage } : {}), ...why };
       report('omnigent', 'update', 'blocked');
-      if (update) issues.push(blocked === 'in-use'
-        ? `Omnigent ${upgrade.from} was not replaced because a process still runs from it (OMNIGENT_UPGRADE_PENDING). Stop the Omnigent host and any omnigent command, then retry.`
-        : `Omnigent ${upgrade.from} was not replaced because the disk has less than 1 GiB free (OMNIGENT_UPGRADE_PENDING). Free some space, then retry.`);
+      if (update) issues.push(upgradeSentence(upgrade));
     } else {
       needsOmnigent = true;
     }
@@ -313,6 +363,9 @@ export async function installDependencies({ update = false, env = process.env, h
       }
     }
   }
+  // The replacement of an existing managed copy (replace.mjs): { swap } while the old copy waits beside the
+  // tool directory, { refused } when it was not even started, and what to undo if it has to be undone.
+  let replacement = null, replacementIssues = 0, replacementChanged = false, uvFailure = '';
   if (needsOmnigent) {
     if (!discovery.uv?.available) {
       report('omnigent', 'install', 'blocked');
@@ -330,16 +383,34 @@ export async function installDependencies({ update = false, env = process.env, h
       const args = ['tool', 'install', '--python', '3.12'];
       if (action === 'update') args.push('--force');
       args.push(`omnigent==${versions.omnigent}`);
-      report('omnigent', action, 'started');
-      let execution;
-      try {
-        execution = await run(discovery.uv.path, args, { env: installEnv, cwd: stateDir, timeoutMs: 600_000 });
-      } catch {
-        execution = { code: null };
+      // An existing managed copy is not replaced in place: its packages are fetched first (a failure there
+      // changes nothing) and the old copy is set aside, so that uv installs offline and any failure after
+      // that can put the old copy back. A running copy that is not the plugin's own is installed over as before.
+      if (action === 'update') {
+        const started = await startReplacement({ stateDir, run, uv: discovery.uv.path, env: installEnv, pinned: versions.omnigent, from: before,
+          constraints: env.PI_OMNIGENT_UV_CONSTRAINTS, inUse: directory => inUse(directory, { run, timeoutMs: 0 }) });
+        replacement = started.ok ? (started.swap ? { swap: started.swap } : null) : { refused: started };
+        hold.swap = replacement?.swap ?? null;
+      }
+      replacementIssues = issues.length;
+      replacementChanged = changed;
+      if (!replacement?.refused) report('omnigent', action, 'started');
+      let execution = { code: null };
+      if (!replacement?.refused) {
+        try {
+          execution = await run(discovery.uv.path, args, { env: replacement ? { ...installEnv, UV_OFFLINE: '1' } : installEnv, cwd: stateDir, timeoutMs: 600_000 });
+        } catch {
+          execution = { code: null };
+        }
       }
       if (execution?.code !== 0) {
         issues.push('Omnigent dependency installation failed. Check container network access, uv, and registry access, then retry.');
         report('omnigent', action, 'failed');
+        // The replacement reports its own reason below, and puts the old copy back.
+        if (replacement) {
+          issues.length = replacementIssues;
+          uvFailure = replacement.refused ? '' : execution?.error === 'TIMEOUT' ? 'uv timed out' : summarizeUvError(execution?.stderr) || 'uv did not finish';
+        }
       } else {
         changed = true;
         discovery = { ...blankDiscovery(), ...await find(env, { fresh }) };
@@ -353,21 +424,58 @@ export async function installDependencies({ update = false, env = process.env, h
       }
     }
   }
-  if (drift && upgrade === null && installed.includes('omnigent')) {
-    upgrade = { state: 'applied', from: drift.from, to: String(discovery.omnigent?.version ?? drift.to) };
-  }
   // Strict preservation runs after any native convenience install hooks and
   // on existing image/global installs too. Unknown source is never ready.
-  if (discovery.omnigent?.available) {
+  const guard = async () => {
+    if (!discovery.omnigent?.available) return;
     try { maintenancePreservation = await maintenance(discovery.omnigent, { stateDir, env, run }); }
     catch { maintenancePreservation = { ok: false }; }
     if (maintenancePreservation?.ok !== true) {
       const reason = MAINTENANCE_REASON.test(maintenancePreservation?.reason ?? '') ? maintenancePreservation.reason : 'guard-run-failed';
       maintenancePreservation = { ok: false, code: 'MAINTENANCE_PRESERVATION_REQUIRED', reason };
       issues.push(maintenanceIssue(reason));
+      // A copy that is damaged and could not be replaced yet says so next to the guard's refusal.
+      if (upgrade?.damage) issues.push(upgradeSentence(upgrade));
       report('omnigent', 'maintenance-preservation', 'blocked');
     }
+  };
+  await guard();
+  if (replacement) {
+    // The new copy counts only when the guard accepts it and it reports the wanted version; then the old copy
+    // is dropped. Anything else -- uv failed, the copy is not usable, the replacement was refused -- leaves
+    // (or puts back) the old copy, which is checked again.
+    const refused = replacement.refused;
+    let reason = refused?.reason ?? null, detail = refused?.detail ?? '';
+    const accepted = !refused && installed.includes('omnigent') && maintenancePreservation?.ok === true && sameRelease(discovery.omnigent?.version, versions.omnigent);
+    if (accepted) { await replacement.swap.commit(); hold.swap = null; }
+    else {
+      if (!refused) {
+        reason = uvFailure ? 'rolled-back' : 'verify-failed';
+        detail = uvFailure || (!discovery.omnigent?.available ? 'the new Omnigent does not answer --version'
+          : maintenancePreservation?.ok !== true ? `the maintenance guard refused it (${maintenancePreservation?.reason ?? 'unknown'})`
+          : `it reports ${discovery.omnigent.version}`);
+        const back = await replacement.swap.rollback();
+        hold.swap = null;
+        issues.length = replacementIssues;
+        installed.splice(0, installed.length, ...installed.filter(name => name !== 'omnigent'));
+        changed = replacementChanged;
+        if (!back.ok) { reason = 'rollback-failed'; detail = back.detail ?? ''; }
+        report('omnigent', 'update', back.ok ? 'rolled-back' : 'rollback-failed');
+        discovery = { ...blankDiscovery(), ...await find(env, { fresh: true }) };
+        maintenancePreservation = { ok: false, state: 'not-checked' };
+      }
+      upgrade = { state: 'pending', from: before, to: versions.omnigent, reason, ...(detail ? { detail } : {}), ...(damage ? { damage } : {}),
+        ...(refused?.reason === 'in-use' ? { blockers: refused.blockers, blockerCount: refused.blockerCount, known: refused.known } : {}) };
+      if (!refused) await guard();
+      if (update || reason === 'rollback-failed') issues.push(upgradeSentence(upgrade));
+    }
   }
+  if (upgrade === null && (drift || damage) && installed.includes('omnigent')) {
+    upgrade = { state: 'applied', from: before, to: String(discovery.omnigent?.version ?? versions.omnigent), ...(damage ? { damage } : {}) };
+  }
+  // What status shows about a pending upgrade (why it is pending), and not trying a failed one again at once.
+  if (upgrade?.state === 'pending') writeAttempt(stateDir, upgrade);
+  else clearAttempt(stateDir);
   if (ENGINE_NAMES.some(name => discovery[name]?.available)) {
     if (!discovery.tmux?.available) issues.push(platform === 'darwin'
       ? 'tmux >=3.3 is required for the installed native engines. Install it (brew install tmux) and make sure its directory is on PATH, then retry. A non-login shell does not have Homebrew on PATH even when it is installed.'

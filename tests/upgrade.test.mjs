@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  UPGRADE_MIN_FREE_BYTES, freeBytes, isManaged, lowDisk, managedToolDir, omnigentDrift, pendingUpgrade, toolInUse,
+  ENV_ESTIMATE_BYTES, SETTLE_MS, UPGRADE_MIN_FREE_BYTES, freeBytes, inspectToolDir, isManaged, lowDisk, managedDamage, managedToolDir, omnigentDrift,
+  pendingUpgrade, readReceipt, replacementDisk, replacementShortage, settleToolIdle, toolInUse,
 } from '../src/upgrade.mjs';
+import { NEW, OLD, installEnv, toolDir } from './helpers/fake-world.mjs';
 
 function scratch(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-omnigent-upgrade-'));
@@ -64,6 +66,19 @@ test('free space is read for an unprivileged writer from the nearest existing di
   assert.ok(freeBytes(root) > 0, 'the real file system answers');
 });
 
+test('the floor is 1 GiB, spelled out, and the boundary is exact', t => {
+  // A number that is changed by accident (a shifted exponent, another unit) must fail here, not on a user's disk.
+  assert.equal(UPGRADE_MIN_FREE_BYTES, 1024 ** 3);
+  assert.equal(UPGRADE_MIN_FREE_BYTES, 1_073_741_824);
+  const root = scratch(t), info = bytes => () => ({ bavail: bytes, bsize: 1 });
+  assert.equal(lowDisk(root, { statfs: info(1_073_741_823) }), true, '1 GiB less 1 byte is low');
+  assert.equal(lowDisk(root, { statfs: info(1_073_741_824) }), false, '1 GiB exactly is enough');
+  assert.equal(lowDisk(root, { statfs: info(1_073_741_825) }), false);
+  // blocks, not bytes: free space is available blocks times the block size
+  assert.equal(lowDisk(root, { statfs: () => ({ bavail: 262_143n, bsize: 4096n }) }), true);
+  assert.equal(lowDisk(root, { statfs: () => ({ bavail: 262_144n, bsize: 4096n }) }), false);
+});
+
 test('only a known shortage counts as low disk', t => {
   const root = scratch(t);
   const info = bytes => () => ({ bavail: bytes, bsize: 1 });
@@ -88,14 +103,27 @@ function fakeProc(root, entries) {
 test('a host, a runner or a user command that runs from the tool directory holds it in use', async t => {
   const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent');
   const python = path.join(tool, 'bin', 'python');
-  for (const argv of [
-    [python, '-I', '-B', path.join(tool, 'bin', 'omnigent'), 'host', '--no-open'],
-    [python, '-m', 'omnigent.native.claude_runner'],
-    [path.join(tool, 'bin', 'omnigent'), 'sessions'],
+  for (const [argv, expected] of [
+    [[python, '-I', '-B', path.join(tool, 'bin', 'omnigent'), 'host', '--no-open'], { pid: 77, program: 'bin/python', host: true }],
+    [[python, '-m', 'omnigent.native.claude_runner'], { pid: 77, program: 'bin/python' }],
+    [[path.join(tool, 'bin', 'omnigent'), 'sessions'], { pid: 77, program: 'bin/omnigent' }],
   ]) {
     const procRoot = fakeProc(fs.mkdtempSync(path.join(root, 'p-')), { 1: ['/sbin/init'], 77: argv, 78: [] });
-    assert.deepEqual(await toolInUse(tool, { procRoot }), { inUse: true, known: true }, argv.join(' '));
+    assert.deepEqual(await toolInUse(tool, { procRoot }), { inUse: true, known: true, blockers: [expected], blockerCount: 1 }, argv.join(' '));
   }
+});
+
+test('what blocks is named by pid and program only: no arguments, no environment, at most eight, all counted', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent');
+  const python = path.join(tool, 'bin', 'python');
+  const table = { 1: ['/sbin/init'] };
+  for (let pid = 200; pid < 212; pid++) table[pid] = [python, '-m', 'omnigent.runner._entry', '--token=hunter2', `--workspace=/home/someone/${pid}`];
+  const result = await toolInUse(tool, { procRoot: fakeProc(root, table) });
+  assert.equal(result.inUse, true);
+  assert.equal(result.blockerCount, 12);
+  assert.deepEqual(result.blockers.map(item => item.pid), [200, 201, 202, 203, 204, 205, 206, 207]);
+  assert.deepEqual(result.blockers[0], { pid: 200, program: 'bin/python' });
+  assert.ok(!JSON.stringify(result).includes('hunter2') && !JSON.stringify(result).includes('someone'), 'the command line never leaves the scan');
 });
 
 test('other processes, kernel threads, look-alike paths and the caller itself do not hold it', async t => {
@@ -123,7 +151,7 @@ test('the plugin\'s own short helpers do not block a replacement, a host started
     5: [python, '-I', '-B', '/pkg/pi-omnigent-plugin/src/omnigent.py'],
     9: [python, '-I', '-B', path.join(tool, 'bin', 'omnigent'), 'host'],
   });
-  assert.deepEqual(await toolInUse(tool, { procRoot: host }), { inUse: true, known: true });
+  assert.deepEqual(await toolInUse(tool, { procRoot: host }), { inUse: true, known: true, blockers: [{ pid: 9, program: 'bin/python', host: true }], blockerCount: 1 });
 });
 
 test('a process started through the real path of a linked state directory is found too', async t => {
@@ -132,7 +160,7 @@ test('a process started through the real path of a linked state directory is fou
   fs.symlinkSync(real, path.join(root, 'link'));
   const viaLink = path.join(root, 'link', 'uv', 'tools', 'omnigent');
   const procRoot = fakeProc(root, { 40: [path.join(real, 'uv', 'tools', 'omnigent', 'bin', 'python'), 'host'] });
-  assert.deepEqual(await toolInUse(viaLink, { procRoot }), { inUse: true, known: true });
+  assert.deepEqual(await toolInUse(viaLink, { procRoot }), { inUse: true, known: true, blockers: [{ pid: 40, program: 'bin/python' }], blockerCount: 1 });
 });
 
 test('without /proc it asks pgrep and ps, and an answer it cannot get counts as in use', async t => {
@@ -149,7 +177,7 @@ test('without /proc it asks pgrep and ps, and an answer it cannot get counts as 
   assert.ok(!new RegExp(calls[0][3]).test(`/usr/bin/python3 ${tool}/bin/omnigent`), 'a tool path later in the line does not match');
 
   const running = answers({ pgrep: { code: 0, stdout: '300\n' }, ps: { code: 0, stdout: `  300 ${python} -I -B ${tool}/bin/omnigent host\n` } });
-  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: running }), { inUse: true, known: true });
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: running }), { inUse: true, known: true, blockers: [{ pid: 300, program: 'bin/python', host: true }], blockerCount: 1 });
   const helperOnly = answers({ pgrep: { code: 0, stdout: '301\n' }, ps: { code: 0, stdout: `  301 ${python} -I -B /pkg/src/omnigent.py\n` } });
   assert.deepEqual(await toolInUse(tool, { procRoot: none, run: helperOnly }), { inUse: false, known: true });
 
@@ -162,4 +190,179 @@ test('without /proc it asks pgrep and ps, and an answer it cannot get counts as 
 test('the real process table of this machine is readable and shows no process from a fresh directory', async t => {
   const root = scratch(t);
   assert.deepEqual(await toolInUse(path.join(root, 'uv', 'tools', 'omnigent')), { inUse: false, known: true });
+});
+
+// ---- the disk a replacement needs: old copy + new copy + the 1 GiB floor ---------------------------
+
+const MIB = 1024 ** 2;
+const du = kilobytes => async (command, args) => {
+  assert.equal(command, 'du');
+  assert.deepEqual(args.slice(0, 1), ['-sk']);
+  return kilobytes === null ? { code: 1, stdout: '' } : { code: 0, stdout: `${kilobytes}\t${args[1]}\n` };
+};
+
+test('a replacement needs the old copy, a new copy as large, and the 1 GiB floor on top', async t => {
+  const root = scratch(t), state = path.join(root, 'state');
+  fs.mkdirSync(managedToolDir(state), { recursive: true });
+  const old = 565 * MIB;
+  assert.equal(ENV_ESTIMATE_BYTES, 600 * MIB);
+  const needed = old + 600 * MIB + UPGRADE_MIN_FREE_BYTES;
+  const measured = await replacementDisk(state, { run: du(565 * 1024), statfs: () => ({ bavail: needed, bsize: 1 }) });
+  assert.deepEqual(measured, { free: needed, needed, envBytes: old, floor: UPGRADE_MIN_FREE_BYTES, short: false });
+  assert.equal(measured.needed, 565 * MIB + 600 * MIB + 1024 * MIB, 'the new copy counts for at least the 600 MiB estimate');
+});
+
+test('the shortage is reported only below the need, to the byte, with the numbers', async t => {
+  const root = scratch(t), state = path.join(root, 'state');
+  fs.mkdirSync(managedToolDir(state), { recursive: true });
+  const need = 565 * MIB + 600 * MIB + UPGRADE_MIN_FREE_BYTES;
+  const at = bytes => ({ run: du(565 * 1024), statfs: () => ({ bavail: bytes, bsize: 1 }) });
+  assert.deepEqual(await replacementShortage(state, at(need - 1)), { free: need - 1, needed: need, envBytes: 565 * MIB, floor: UPGRADE_MIN_FREE_BYTES, short: true });
+  assert.equal(await replacementShortage(state, at(need)), false);
+  assert.equal(await replacementShortage(state, at(need + 1)), false);
+  assert.equal((await replacementShortage(state, at(UPGRADE_MIN_FREE_BYTES - 1))).short, true, 'below the floor alone is always short');
+  assert.equal(await replacementShortage(state, { run: du(565 * 1024), statfs: () => { throw Object.assign(new Error('x'), { code: 'EIO' }); } }), false, 'unknown free space does not block');
+});
+
+test('an old copy that cannot be measured is taken as 600 MiB; a bigger one counts for its own size twice', async t => {
+  const root = scratch(t), state = path.join(root, 'state');
+  fs.mkdirSync(managedToolDir(state), { recursive: true });
+  const statfs = () => ({ bavail: 100 * 1024 ** 3, bsize: 1 });
+  assert.equal((await replacementDisk(state, { run: du(null), statfs })).needed, 600 * MIB * 2 + UPGRADE_MIN_FREE_BYTES);
+  assert.equal((await replacementDisk(state, { statfs })).needed, 600 * MIB * 2 + UPGRADE_MIN_FREE_BYTES, 'no way to ask');
+  assert.equal((await replacementDisk(state, { run: async () => { throw new Error('boom'); }, statfs })).needed, 600 * MIB * 2 + UPGRADE_MIN_FREE_BYTES);
+  assert.equal((await replacementDisk(state, { run: du(900 * 1024), statfs })).needed, 900 * MIB * 2 + UPGRADE_MIN_FREE_BYTES);
+});
+
+// ---- what the plugin's own copy looks like on disk ---------------------------------------------
+
+test('a uv receipt that names omnigent makes a copy the plugin\'s own, and its launchers are read from it', t => {
+  const state = path.join(scratch(t), 'state');
+  installEnv(state, OLD);
+  const receipt = readReceipt(toolDir(state));
+  assert.equal(receipt.omnigent, true);
+  assert.deepEqual(receipt.entrypoints.map(item => item.name).sort(), ['omni', 'omnigent']);
+  assert.ok(receipt.entrypoints.every(item => item.installPath.startsWith(path.join(state, 'bin'))));
+  assert.equal(readReceipt(path.join(state, 'nothing')), null);
+  fs.writeFileSync(path.join(toolDir(state), 'uv-receipt.toml'), '[tool]\nrequirements = [{ name = "something-else" }]\n');
+  assert.equal(readReceipt(toolDir(state)).omnigent, false);
+  fs.writeFileSync(path.join(toolDir(state), 'uv-receipt.toml'), 'x'.repeat(70_000));
+  assert.equal(readReceipt(toolDir(state)), null, 'an oversized receipt is not read');
+});
+
+test('damage is a missing or unreadable core distribution of the plugin\'s own copy, judged as the maintenance guard reads it', t => {
+  const cases = [
+    [null, { present: true, managed: true, damage: null }],
+    ['missing-core-distribution', { present: true, managed: true, damage: 'missing-core-distribution' }],
+    ['no-metadata', { present: true, managed: true, damage: 'missing-core-distribution' }],
+    ['unreadable-distribution', { present: true, managed: true, damage: 'unreadable-distribution' }],
+  ];
+  for (const [damaged, expected] of cases) {
+    const state = path.join(scratch(t), 'state');
+    installEnv(state, NEW, { damaged });
+    assert.deepEqual(inspectToolDir(toolDir(state)), expected, String(damaged));
+    assert.equal(managedDamage({ available: true, path: path.join(state, 'bin', 'omnigent') }, state), expected.damage, String(damaged));
+  }
+  const bare = path.join(scratch(t), 'state');
+  assert.deepEqual(inspectToolDir(toolDir(bare)), { present: false, managed: false, damage: null });
+  assert.equal(managedDamage({ available: true, path: path.join(bare, 'bin', 'omnigent') }, bare), null, 'nothing to inspect');
+});
+
+test('a copy without the plugin\'s receipt is never called damaged, and neither is one outside the state directory', t => {
+  const state = path.join(scratch(t), 'state');
+  installEnv(state, NEW, { damaged: 'missing-core-distribution', receipt: false });
+  assert.deepEqual(inspectToolDir(toolDir(state)), { present: true, managed: false, damage: null });
+  assert.equal(managedDamage({ available: true, path: path.join(state, 'bin', 'omnigent') }, state), null);
+  const own = path.join(scratch(t), 'own');
+  installEnv(own, NEW, { damaged: 'missing-core-distribution' });
+  assert.equal(managedDamage({ available: true, path: '/usr/local/bin/omnigent' }, own), null);
+  assert.equal(managedDamage({ available: false, path: null }, own), null);
+  // a lib folder with no python at all is a copy without a core distribution too
+  const empty = path.join(scratch(t), 'empty');
+  fs.mkdirSync(toolDir(empty), { recursive: true });
+  fs.writeFileSync(path.join(toolDir(empty), 'uv-receipt.toml'), '[tool]\nrequirements = [{ name = "omnigent", specifier = "==0.23.0" }]\n');
+  assert.equal(inspectToolDir(toolDir(empty)).damage, 'missing-core-distribution');
+});
+
+test('a damaged copy is a pending upgrade of the same version, with the damage named', t => {
+  const state = path.join(scratch(t), 'state');
+  installEnv(state, NEW, { damaged: 'missing-core-distribution' });
+  const entry = { available: true, path: path.join(state, 'bin', 'omnigent'), version: NEW };
+  assert.deepEqual(pendingUpgrade({ omnigent: entry }, state, NEW), { from: NEW, to: NEW, newer: false, damage: 'missing-core-distribution', code: 'OMNIGENT_UPGRADE_PENDING' });
+  const healthy = path.join(scratch(t), 'state');
+  installEnv(healthy, NEW);
+  assert.equal(pendingUpgrade({ omnigent: { available: true, path: path.join(healthy, 'bin', 'omnigent'), version: NEW } }, healthy, NEW), null);
+});
+
+// ---- waiting for what is on its way out --------------------------------------------------------
+
+// A clock that only the sleeps move, and a table of answers one per scan.
+function stage(answers) {
+  let time = 0, taken = 0;
+  const events = [];
+  return {
+    events,
+    now: () => time,
+    sleep: async ms => { events.push(['sleep', ms]); time += ms; },
+    scan: async () => { events.push(['scan', time]); return answers[Math.min(taken++, answers.length - 1)]; },
+  };
+}
+const blocked = (...pids) => ({ inUse: true, known: true, blockers: pids.map(pid => ({ pid, program: 'bin/python' })), blockerCount: pids.length });
+const IDLE = { inUse: false, known: true };
+
+test('leftovers of a host that was just stopped are waited for, and the copy is free as soon as they are gone', async () => {
+  const world = stage([blocked(5, 6, 7), blocked(6), IDLE]);
+  const result = await settleToolIdle('/tool', { scan: world.scan, now: world.now, sleep: world.sleep });
+  assert.deepEqual(result, { inUse: false, known: true, waitedMs: 2000 });
+  assert.deepEqual(world.events, [['scan', 0], ['sleep', 1000], ['scan', 1000], ['sleep', 1000], ['scan', 2000]]);
+});
+
+test('what does not leave within the time is named, and the wait is bounded at 30 seconds', async () => {
+  assert.equal(SETTLE_MS, 30_000);
+  const world = stage([blocked(9)]);
+  const result = await settleToolIdle('/tool', { scan: world.scan, now: world.now, sleep: world.sleep });
+  assert.equal(result.inUse, true);
+  assert.deepEqual(result.blockers, [{ pid: 9, program: 'bin/python' }]);
+  assert.equal(result.waitedMs, 30_000);
+  assert.equal(world.events.filter(event => event[0] === 'scan').length, 31);
+  const shorter = stage([blocked(9)]);
+  assert.equal((await settleToolIdle('/tool', { scan: shorter.scan, now: shorter.now, sleep: shorter.sleep, timeoutMs: 2500, intervalMs: 1000 })).waitedMs, 2500, 'the last sleep is cut to the time left');
+});
+
+test('a host that is running is not waited for (it does not leave by itself), unless this very call stopped it', async () => {
+  const host = { inUse: true, known: true, blockers: [{ pid: 3, program: 'bin/python', host: true }, { pid: 4, program: 'bin/python' }], blockerCount: 2 };
+  const world = stage([host]);
+  const direct = await settleToolIdle('/tool', { scan: world.scan, now: world.now, sleep: world.sleep });
+  assert.deepEqual(direct.blockers.map(item => item.pid), [3, 4]);
+  assert.equal(direct.waitedMs, 0);
+  assert.deepEqual(world.events, [['scan', 0]]);
+  const stopped = stage([host, host, blocked(4), IDLE]);
+  const after = await settleToolIdle('/tool', { scan: stopped.scan, now: stopped.now, sleep: stopped.sleep, waitForHost: true });
+  assert.equal(after.inUse, false, 'the host that was just stopped is given the time to exit');
+  assert.equal(after.waitedMs, 3000);
+});
+
+test('an answer that cannot be given is not waited for, and a clear tool directory costs one scan', async () => {
+  const unknown = stage([{ inUse: true, known: false }]);
+  assert.deepEqual(await settleToolIdle('/tool', { scan: unknown.scan, now: unknown.now, sleep: unknown.sleep }), { inUse: true, known: false, waitedMs: 0 });
+  assert.deepEqual(unknown.events, [['scan', 0]]);
+  const clear = stage([IDLE]);
+  assert.deepEqual(await settleToolIdle('/tool', { scan: clear.scan, now: clear.now, sleep: clear.sleep }), { inUse: false, known: true, waitedMs: 0 });
+  const none = stage([blocked(1)]);
+  assert.equal((await settleToolIdle('/tool', { scan: none.scan, now: none.now, sleep: none.sleep, timeoutMs: 0 })).waitedMs, 0, 'a zero wait is a single scan');
+  assert.deepEqual(none.events, [['scan', 0]]);
+});
+
+test('the wait reads the real process table: a leftover that exits during the wait stops blocking, a user\'s command does not', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const procRoot = fakeProc(root, { 1: ['/sbin/init'], 50: [python, '-m', 'omnigent.runner._entry'], 51: [path.join(tool, 'bin', 'omnigent'), 'sessions', 'list'] });
+  let time = 0;
+  const sleep = async ms => {
+    time += ms;
+    if (time === 2000) fs.rmSync(path.join(procRoot, '50'), { recursive: true });   // the runner of the stopped host leaves
+  };
+  const result = await settleToolIdle(tool, { procRoot, now: () => time, sleep, timeoutMs: 5000 });
+  assert.equal(result.inUse, true, 'a person\'s own omnigent command still blocks');
+  assert.deepEqual(result.blockers, [{ pid: 51, program: 'bin/omnigent' }]);
+  assert.equal(result.waitedMs, 5000);
 });
