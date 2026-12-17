@@ -20,7 +20,7 @@ function run(command, args, { env: childEnv, cwd } = {}) {
     const watch = args[0] === 'tool' && freeze ? setInterval(() => {
       if (frozen || !fs.existsSync(toolDir(state))) return;
       frozen = true; clearInterval(watch);
-      process.kill(child.pid, 'SIGSTOP');
+      try { process.kill(child.pid, 'SIGSTOP'); } catch { return; } // uv was already done: the test then reports that it never stopped
       process.stdout.write(`STOPPED ${child.pid}\n`);
     }, 2) : null;
     child.on('close', (code, signal) => {
