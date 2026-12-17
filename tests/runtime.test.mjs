@@ -6,6 +6,8 @@ import path from 'node:path';
 import { initialize, verify, status, prepare, disconnect, catalog } from '../src/runtime.mjs';
 import { normalizeServer, saveJSON, locked } from '../src/common.mjs';
 import * as runtime from '../src/runtime.mjs';
+import { writeAttempt } from '../src/replace.mjs';
+import { installEnv } from './helpers/fake-world.mjs';
 
 function fixture(t, failed) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-omnigent-test-'));
@@ -652,4 +654,238 @@ test('status shows the pending upgrade and the installed version; a pinned or fo
   assert.equal('upgrade' in await status(foreign.options()), false);
   const pinned = managedFixture(t, '0.17.1');
   assert.equal('upgrade' in await status(pinned.options({ env: { ...process.env, PI_OMNIGENT_VERSION: '0.17.1' } })), false, 'the override env is the pin');
+});
+
+// ---- why the upgrade is pending, what the Settings page shows, and what `repair --update` leaves running ----
+
+const MIB = 1024 ** 2;
+const attempt = (ctx, fields) => writeAttempt(ctx.loc.stateDir, { state: 'pending', from: '0.16.0', to: '0.23.0', ...fields });
+
+test('status says why the upgrade is pending and what finishes it, and offers it as the issue the Settings page shows', async t => {
+  const ctx = managedFixture(t);
+  attempt(ctx, { reason: 'low-disk', free: 800 * MIB, needed: 2300 * MIB });
+  const view = await status(ctx.options());
+  assert.equal(view.upgrade.reason, 'low-disk');
+  assert.equal(view.upgrade.command, 'pi-omnigent repair --update');
+  assert.deepEqual([view.upgrade.free, view.upgrade.needed], [800 * MIB, 2300 * MIB]);
+  assert.match(view.upgrade.hints.en, /800 MiB free where the plugin keeps it, about 2\.2 GiB needed/);
+  assert.match(view.upgrade.hints['zh-TW'], /800 MiB/);
+  // the issue is the same notice, in the shape the page forwards (code, message, hints, action)
+  assert.equal(view.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.equal(view.issue.action, 'repair');
+  assert.equal(view.issue.derived, true, 'marked, so that doctor does not count it twice');
+  assert.deepEqual(view.issue.hints, view.upgrade.hints);
+  assert.ok(view.issue.message.length <= 512);
+  for (const language of ['en', 'zh-TW', 'zh-CN']) assert.ok(view.issue.hints[language].length <= 512, language);
+  assert.match(view.issue.hints.en, /pi-omnigent repair --update/);
+});
+
+test('every reason reaches the issue text with its own facts: what runs, uv\'s error, the check that failed', async t => {
+  const cases = [
+    [{ reason: 'in-use', blockers: [{ pid: 4242, program: 'bin/python', host: true }, { pid: 4243, program: 'bin/omnigent' }], blockerCount: 6 }, /pid 4242 \(host, bin\/python\), pid 4243 \(bin\/omnigent\), and 4 more/],
+    [{ reason: 'in-use', known: false }, /could not be checked whether processes still run from it/],
+    [{ reason: 'download-failed', detail: "Failed to fetch: 'http://index.invalid': Connection refused (os error 111)" }, /Downloading 0\.23\.0 failed before anything was changed \(Failed to fetch: 'http:\/\/index\.invalid': Connection refused/],
+    [{ reason: 'verify-failed', detail: 'it reports 0.99.0' }, /did not pass its checks \(it reports 0\.99\.0\)/],
+    [{ reason: 'rolled-back', detail: 'uv timed out' }, /Installing 0\.23\.0 failed \(uv timed out\); the old copy was put back unchanged/],
+    [{ reason: 'newer-installed' }, /a newer release, 0\.16\.0, is installed/],
+  ];
+  for (const [fields, pattern] of cases) {
+    const ctx = managedFixture(t);
+    attempt(ctx, fields);
+    const view = await status(ctx.options());
+    assert.equal(view.upgrade.reason, fields.reason);
+    assert.match(view.issue.hints.en, pattern, JSON.stringify(fields));
+    assert.ok(!JSON.stringify(view).includes('hunter2'));
+  }
+});
+
+test('a record of another upgrade, or none, gives the plain notice; a pinned Omnigent shows nothing at all', async t => {
+  const ctx = managedFixture(t);
+  attempt(ctx, { reason: 'in-use', from: '0.15.0' });
+  const other = await status(ctx.options());
+  assert.equal('reason' in other.upgrade, false);
+  assert.match(other.upgrade.hints.en, /Omnigent 0\.16\.0 is installed, but this plugin expects 0\.23\.0/);
+  assert.equal(other.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  const current = managedFixture(t, '0.23.0');
+  attempt(current, { reason: 'in-use', from: '0.23.0' });
+  const view = await status(current.options());
+  assert.equal('upgrade' in view, false);
+  assert.equal('issue' in view, false);
+});
+
+test('an issue the state already holds is not replaced; an upgrade issue it holds gets the specific text', async t => {
+  const ctx = managedFixture(t);
+  attempt(ctx, { reason: 'low-disk', free: 1 * MIB, needed: 2300 * MIB });
+  saveJSON(path.join(ctx.loc.stateDir, 'state.json'), { server: 'https://omni.test', enabled: true, loginConfirmed: true, phase: 'error', issue: { code: 'HOST_STOP_TIMEOUT', message: 'still running' } });
+  const other = await status(ctx.options());
+  assert.equal(other.issue.code, 'HOST_STOP_TIMEOUT');
+  assert.equal('derived' in other.issue, false);
+  assert.ok(other.upgrade.reason, 'the upgrade notice is still there');
+  saveJSON(path.join(ctx.loc.stateDir, 'state.json'), { server: 'https://omni.test', enabled: true, loginConfirmed: true, phase: 'error',
+    issue: { code: 'OMNIGENT_UPGRADE_PENDING', message: 'x', details: ['one'] } });
+  const own = await status(ctx.options());
+  assert.equal(own.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.equal('derived' in own.issue, false);
+  assert.deepEqual(own.issue.details, ['one']);
+  assert.match(own.issue.hints.en, /1 MiB free/);
+});
+
+test('while a replacement is running or was interrupted, status says so and what to type', async t => {
+  const ctx = managedFixture(t);
+  fs.mkdirSync(path.join(ctx.loc.stateDir, 'uv', 'tools', 'omnigent.aside'), { recursive: true });
+  const view = await status(ctx.options());
+  assert.equal(view.upgrade.reason, 'replacing');
+  assert.equal(view.upgrade.command, 'pi-omnigent repair');
+  assert.match(view.issue.hints.en, /Omnigent is being replaced \(0\.16\.0 to 0\.23\.0\)/);
+  assert.match(view.issue.hints.en, /run pi-omnigent repair, which puts the old copy back or finishes the check/);
+  // and when nothing of the installed copy is left to read, the upgrade is still shown
+  ctx.found.omnigent = { available: false, path: null };
+  const gone = await status(ctx.options());
+  assert.equal(gone.upgrade.reason, 'replacing');
+  assert.equal(gone.upgrade.from, '', 'no version to name');
+});
+
+test('a damaged copy of the pinned version is reported as pending, with the damage', async t => {
+  const ctx = managedFixture(t, '0.23.0');
+  installEnv(ctx.loc.stateDir, '0.23.0', { damaged: 'missing-core-distribution' });
+  const view = await status(ctx.options());
+  assert.equal(view.upgrade.damage, 'missing-core-distribution');
+  assert.match(view.upgrade.hints.en, /damaged \(its core metadata is missing\)/);
+  assert.equal(view.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  const healthy = managedFixture(t, '0.23.0');
+  installEnv(healthy.loc.stateDir, '0.23.0');
+  assert.equal('upgrade' in await status(healthy.options()), false);
+});
+
+// A signed-in installation whose receipts let the old host be started again (as a restart of Pi Web would).
+async function signedIn(t, over = {}) {
+  const ctx = managedFixture(t);
+  const hostId = 'host-1', calls = ctx.events;
+  const answers = { stop_host: { ok: true, data: { stopped: true, reason: 'terminated' } }, resume: null };
+  const adapter = async input => {
+    calls.push(`adapter:${input.action}${input.action === 'resume' ? `:${input.resumeHostId}:${input.allowManagedHost}` : ''}`);
+    if (input.action === 'stop_host') return answers.stop_host;
+    if (input.action === 'resume' && answers.resume) return answers.resume;
+    if (input.action === 'status') return { ok: true, data: { server: 'https://omni.test', host: { id: hostId, connected: true }, engines: {} } };
+    return { ok: true, data: { server: 'https://omni.test', workspace: ctx.loc.home, host: { id: hostId, connected: true } } };
+  };
+  const options = (extra = {}) => ({ loc: ctx.loc, server: 'https://omni.test', discover: async () => ctx.found, callAdapter: adapter, diskLow: async () => false,
+    install: async settings => { calls.push(`install:update=${settings.update}:hostStopped=${settings.hostStopped}`); return ctx.replacement; }, ...over, ...extra });
+  // log in once, the way the Settings page does, so the receipts exist
+  const logged = await runtime.initialize({ ...options(), username: 'synthetic', password: 'synthetic-only', install: async () => ({ ...ctx.found, ok: true, changed: false, installed: [], issues: [], warnings: [] }) });
+  assert.equal(logged.ok, true, JSON.stringify(logged));
+  calls.length = 0;
+  return Object.assign(ctx, { answers, options, calls });
+}
+const refusal = (ctx, upgrade, issues = ['Omnigent 0.16.0 is still installed and working. (OMNIGENT_UPGRADE_PENDING)']) => {
+  ctx.replacement = { ...ctx.found, ok: false, changed: false, installed: [], warnings: [], issues, upgrade: { state: 'pending', from: '0.16.0', to: '0.23.0', ...upgrade } };
+};
+
+test('repair --update that is refused after the host was stopped starts the old host again from its receipts', async t => {
+  const ctx = await signedIn(t);
+  refusal(ctx, { reason: 'in-use', blockers: [{ pid: 77, program: 'bin/python' }], blockerCount: 1 });
+  const result = await runtime.repair(ctx.options({ update: true }));
+  assert.equal(result.ok, false);
+  assert.equal(result.hostRestarted, true);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host', 'install:update=true:hostStopped=true', 'adapter:resume:host-1:true']);
+  assert.equal(result.phase, 'needs-verification', 'the old host is back; the page is not stuck in an error');
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.deepEqual(result.issue.details, ['Omnigent 0.16.0 is still installed and working. (OMNIGENT_UPGRADE_PENDING)'], 'nothing about a stopped host: it is running');
+  const stored = JSON.parse(fs.readFileSync(path.join(ctx.loc.stateDir, 'state.json'), 'utf8'));
+  assert.equal(stored.phase, 'needs-verification');
+  assert.equal(stored.loginConfirmed, true, 'the login and the receipts are kept');
+  assert.equal(stored.issue ?? null, null);
+});
+
+test('when the old host cannot be started again, the result says it is stopped and gives the command that starts it', async t => {
+  const ctx = await signedIn(t);
+  refusal(ctx, { reason: 'rolled-back', detail: 'uv timed out' });
+  ctx.answers.resume = { ok: false, error: { code: 'SERVER_UNREACHABLE' } };
+  const result = await runtime.repair(ctx.options({ update: true }));
+  assert.equal(result.ok, false);
+  assert.equal(result.hostRestarted, false);
+  assert.equal(result.phase, 'error');
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.equal(result.issue.details.at(-1), 'The plugin\'s Omnigent host was stopped for the update and is not running. Start it again with: pi-omnigent repair');
+  const view = await status(ctx.options());
+  assert.equal(view.issue.details.at(-1), result.issue.details.at(-1), 'status keeps saying so');
+});
+
+test('a replacement that could not even leave an Omnigent behind says the host is stopped, without trying to start it', async t => {
+  const ctx = await signedIn(t);
+  ctx.replacement = { ...ctx.found, ok: false, changed: false, installed: [], warnings: [], omnigent: { available: false, path: null }, issues: ['could not be put back automatically'],
+    upgrade: { state: 'pending', from: '0.16.0', to: '0.23.0', reason: 'rollback-failed' } };
+  const result = await runtime.repair(ctx.options({ update: true }));
+  assert.equal(result.hostRestarted, false);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host', 'install:update=true:hostStopped=true'], 'there is no Omnigent to start it with');
+  assert.match(result.issue.details.at(-1), /Start it again with: pi-omnigent repair$/);
+});
+
+test('an install that throws leaves the host running, and the error goes on', async t => {
+  const ctx = await signedIn(t);
+  await assert.rejects(runtime.repair(ctx.options({ update: true, install: async () => { ctx.calls.push('install'); throw new Error('boom'); } })), /boom/);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host', 'install', 'adapter:resume:host-1:true']);
+});
+
+test('nothing that this plugin did not stop is started again', async t => {
+  const ctx = await signedIn(t);
+  ctx.answers.stop_host = { ok: true, data: { stopped: false, reason: 'no-managed-host' } };
+  refusal(ctx, { reason: 'in-use', blockers: [{ pid: 9, program: 'bin/python', host: true }], blockerCount: 1 });
+  const result = await runtime.repair(ctx.options({ update: true }));
+  assert.equal(result.ok, false);
+  assert.equal('hostRestarted' in result, false);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host', 'install:update=true:hostStopped=false']);
+});
+
+test('a refusal for lack of disk names the numbers and stops nothing', async t => {
+  const ctx = await signedIn(t);
+  const result = await runtime.repair(ctx.options({ update: true, diskLow: async () => ({ free: 700 * MIB, needed: 2300 * MIB }) }));
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.match(result.issue.details[0], /700 MiB free where the plugin keeps it, about 2\.2 GiB needed/);
+  assert.deepEqual(ctx.calls, [], 'the running host was not touched');
+});
+
+test('a host that will not leave in time says it may still stop, and what starts it then', async t => {
+  const ctx = await signedIn(t);
+  ctx.answers.stop_host = { ok: false, error: { code: 'HOST_STOP_TIMEOUT', message: 'still running' } };
+  const result = await runtime.repair(ctx.options({ update: true }));
+  assert.equal(result.issue.code, 'HOST_STOP_TIMEOUT');
+  assert.match(result.issue.details[0], /may still stop by itself\. If it does, start it again with: pi-omnigent repair$/);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host']);
+});
+
+test('a start of Pi Web whose replacement failed goes on with the old Omnigent and says why, without an error state', async t => {
+  const ctx = managedFixture(t);
+  ctx.replacement = { ...ctx.replacement, changed: false, installed: [], omnigent: ctx.found.omnigent,
+    upgrade: { state: 'pending', from: '0.16.0', to: '0.23.0', reason: 'download-failed', detail: "Failed to fetch: 'http://index.invalid': Connection refused" } };
+  attempt(ctx, { reason: 'download-failed', detail: "Failed to fetch: 'http://index.invalid': Connection refused" });
+  const result = await prepare(ctx.options());
+  assert.equal(result.ok, true);
+  assert.equal(result.dependencies.upgrade.reason, 'download-failed');
+  const view = await status(ctx.options());
+  assert.match(view.issue.hints.en, /Downloading 0\.23\.0 failed before anything was changed/);
+  assert.equal(view.phase, 'needs-verification');
+});
+
+test('install-dependencies takes the same lock as every other operation', async t => {
+  const ctx = managedFixture(t);
+  const installed = [];
+  const install = async settings => { installed.push(settings); return ctx.replacement; };
+  const env = { HOME: ctx.loc.home, PI_CODING_AGENT_DIR: ctx.loc.agentDir, PI_OMNIGENT_STATE_DIR: ctx.loc.stateDir };
+  const free = await runtime.installDependenciesLocked({ env, loc: ctx.loc, install, update: true });
+  assert.equal(free.ok, true);
+  assert.equal(installed.length, 1);
+  assert.equal(installed[0].update, true);
+  assert.equal(installed[0].stateDir, ctx.loc.stateDir);
+  let during;
+  const held = await locked(path.join(ctx.loc.stateDir, 'initialize.lock'), async () => {
+    during = await runtime.installDependenciesLocked({ env, loc: ctx.loc, install });
+    return 'held';
+  });
+  assert.equal(held, 'held');
+  assert.equal(during.ok, false);
+  assert.equal(during.busy, true);
+  assert.equal(during.error.code, 'OPERATION_BUSY');
+  assert.equal(installed.length, 1, 'nothing was installed beside another operation');
 });

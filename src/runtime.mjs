@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { locations, readJSON, saveJSON, normalizeServer, locked, runJSON } from './common.mjs';
 import { discover, installDependencies, runCommand, runtimeEnv, wantedOmnigentVersion } from './installer.mjs';
-import { isManaged, lowDisk, pendingUpgrade } from './upgrade.mjs';
+import { isManaged, pendingUpgrade, replacementShortage } from './upgrade.mjs';
+import { readAttempt, replacementInProgress, replacementJournal } from './replace.mjs';
+import { upgradeNotice } from './upgrade-text.mjs';
 import { DEFAULT_PACKAGE_NAME, ownPackageName } from './locate.mjs';
 import { describeIssue } from './issues.mjs';
 
@@ -76,16 +78,47 @@ export async function status(options = {}) {
       && (!verification[engine].cliVersion || verification[engine].cliVersion === dependencies[engine]?.version));
   const phase = state.enabled === false ? 'disabled' : ['installing', 'connecting', 'verifying', 'disconnecting', 'error', 'needs-login'].includes(state.phase)
     ? state.phase : ready ? 'ready' : state.phase === 'ready' ? 'needs-verification' : state.phase;
-  // A managed Omnigent that is not the pinned version. Only a notice: the old one keeps serving, and
-  // `pi-omnigent repair --update` replaces it (see upgrade.mjs).
-  const due = pendingUpgrade(dependencies, loc.stateDir, wantedOmnigentVersion(ctx.env));
+  // A managed Omnigent that is not the pinned version, or damaged, or being replaced. Only a notice: the old
+  // one keeps serving, and `pi-omnigent repair --update` replaces it (see upgrade.mjs). The notice says why
+  // it is pending and what finishes it; with no other issue it is also the `issue` the Settings page shows.
+  const pending = upgradeView(ctx);
+  const issue = state.issue ? describeIssue(state.issue) : null;
+  if (issue?.code === 'OMNIGENT_UPGRADE_PENDING' && pending) issue.hints = pending.upgrade.hints;
   return { phase,
     enabled: state.enabled !== false, loginConfirmed: state.loginConfirmed === true, server, host,
     ...(dependencies.omnigent?.version ? { omnigentVersion: String(dependencies.omnigent.version) } : {}),
-    ...(due ? { upgrade: { ...describeIssue({ code: due.code }), from: due.from, to: due.to } } : {}),
+    ...(pending ? { upgrade: pending.upgrade } : {}),
     installedEngines: installed,
     engines: Object.fromEntries(ENGINES.map(engine => [engine, { ...dependencies[engine], ...(data.engines?.[engine] || {}) }])),
-    verification, ...(response.ok ? {} : { error: describeIssue(response.error) ?? response.error }), ...(state.issue ? { issue: describeIssue(state.issue) } : {}) };
+    verification, ...(response.ok ? {} : { error: describeIssue(response.error) ?? response.error }),
+    ...(issue ? { issue } : pending ? { issue: pending.issue } : {}) };
+}
+
+// The fields of a recorded attempt that the notice may use.
+const NOTICE_FIELDS = ['reason', 'detail', 'blockers', 'blockerCount', 'known', 'free', 'needed'];
+/**
+ * What status says about the Omnigent upgrade: { upgrade, issue } or null. Due when the managed copy is not the
+ * wanted version or is damaged (pendingUpgrade), or while a replacement is running or was interrupted. The
+ * reason comes from the installer's record of its last attempt, if that was about this very upgrade.
+ */
+function upgradeView(ctx) {
+  const { loc, dependencies } = ctx;
+  const due = pendingUpgrade(dependencies, loc.stateDir, wantedOmnigentVersion(ctx.env));
+  const replacing = replacementInProgress(loc.stateDir);
+  if (!due && !replacing) return null;
+  const recorded = readAttempt(loc.stateDir);
+  const from = due?.from ?? String(replacementJournal(loc.stateDir)?.from ?? recorded?.from ?? '');
+  const to = due?.to ?? wantedOmnigentVersion(ctx.env);
+  const known = !replacing && recorded && recorded.from === from && recorded.to === to ? Object.fromEntries(NOTICE_FIELDS.filter(key => recorded[key] !== undefined).map(key => [key, recorded[key]])) : {};
+  const input = { from, to, ...known, ...(due?.damage ? { damage: due.damage } : {}), ...(replacing ? { reason: 'replacing' } : {}) };
+  const notice = upgradeNotice(input);
+  const base = { ...describeIssue({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'] }), hints: notice.hints };
+  return {
+    upgrade: { ...base, from, to, ...(notice.reason ? { reason: notice.reason } : {}), ...(due?.damage ? { damage: due.damage } : {}),
+      command: notice.command, ...(known.detail ? { detail: known.detail } : {}), ...(known.blockers ? { blockers: known.blockers } : {}),
+      ...(Number.isFinite(known.free) ? { free: known.free, needed: known.needed } : {}) },
+    issue: { ...base, derived: true },
+  };
 }
 function nativePiLoginFingerprint(loc) {
   try {
@@ -203,7 +236,8 @@ function privateReceipt(file) {
 }
 /** Resume this installation's recorded consent; SDK credentials alone are never consent. */
 export async function resumeAuthorizedHost(options = {}) {
-  const ctx = await context(options); const { loc, call } = ctx;
+  const ctx = await context(options);
+  const { loc } = ctx;
   return operation(ctx, async () => {
     const lifecycle = typeof options.lifecycle === 'function' ? await options.lifecycle()
       : options.lifecycle || await (await import('./web.mjs')).packageLifecycle({ ...options, loc });
@@ -211,39 +245,48 @@ export async function resumeAuthorizedHost(options = {}) {
     // The copy Pi loads resumes the host; a superseded copy stays out of it.
     if (lifecycle.superseded === true) return skip('superseded');
     if (!lifecycle.active || lifecycle.registered !== true) return skip('inactive');
-    const state = privateReceipt(statePath(loc));
-    if (state?.enabled !== true || state.nativeActive === false || state.loginConfirmed !== true) return skip('fresh-login-required');
-    const proof = privateReceipt(path.join(loc.stateDir, 'connection.json'));
-    const mismatch = () => {
-      const error = { code: 'CONNECTION_IDENTITY_MISMATCH' };
-      writeState(loc, { phase: 'error', issue: error });
-      return { ok: false, resumed: false, error };
-    };
-    // Server, workspace, host and installation must all match the receipt.
-    // Never manufacture consent from SDK config or a token.
-    if (!proof?.host?.id || !state.server || proof.server !== state.server || proof.workspace !== loc.home
-      || !sameInstallation(proof.installation, state)) {
-      return mismatch();
-    }
-    let server;
-    try { server = normalizeServer(state.server); }
-    catch { return mismatch(); }
-    if (server !== state.server) return mismatch();
-    const result = await call('resume', { server, resumeHostId: proof.host.id, allowManagedHost: true });
-    if (!result.ok) {
-      const loginRequired = ['NEEDS_LOGIN', 'UNAUTHORIZED', 'HTTP_401'].includes(result.error?.code);
-      writeState(loc, { phase: loginRequired ? 'needs-login' : 'error', issue: result.error,
-        ...(loginRequired ? { loginConfirmed: false } : {}) });
-      return { ok: false, resumed: false, error: result.error };
-    }
-    if (result.data?.host?.id !== proof.host.id || result.data?.server !== server || result.data?.host?.connected !== true) {
-      return mismatch();
-    }
-    const id = installationId(state);
-    writeState(loc, { phase: 'needs-verification', issue: null, installationId: id });
-    saveJSON(path.join(loc.stateDir, 'connection.json'), { ...proof, installation: installation(loc, id) });
-    return { ok: true, resumed: true, server, host: { id: proof.host.id, connected: true } };
+    return resumeFromReceipts(ctx);
   });
+}
+/**
+ * Start the host this installation was connected with, from its receipts (state and connection record) and
+ * without credentials. The caller holds the operation lock and has decided that the host may run.
+ */
+async function resumeFromReceipts(ctx) {
+  const { loc, call } = ctx;
+  const skip = reason => ({ ok: true, resumed: false, reason });
+  const state = privateReceipt(statePath(loc));
+  if (state?.enabled !== true || state.nativeActive === false || state.loginConfirmed !== true) return skip('fresh-login-required');
+  const proof = privateReceipt(path.join(loc.stateDir, 'connection.json'));
+  const mismatch = () => {
+    const error = { code: 'CONNECTION_IDENTITY_MISMATCH' };
+    writeState(loc, { phase: 'error', issue: error });
+    return { ok: false, resumed: false, error };
+  };
+  // Server, workspace, host and installation must all match the receipt.
+  // Never manufacture consent from SDK config or a token.
+  if (!proof?.host?.id || !state.server || proof.server !== state.server || proof.workspace !== loc.home
+    || !sameInstallation(proof.installation, state)) {
+    return mismatch();
+  }
+  let server;
+  try { server = normalizeServer(state.server); }
+  catch { return mismatch(); }
+  if (server !== state.server) return mismatch();
+  const result = await call('resume', { server, resumeHostId: proof.host.id, allowManagedHost: true });
+  if (!result.ok) {
+    const loginRequired = ['NEEDS_LOGIN', 'UNAUTHORIZED', 'HTTP_401'].includes(result.error?.code);
+    writeState(loc, { phase: loginRequired ? 'needs-login' : 'error', issue: result.error,
+      ...(loginRequired ? { loginConfirmed: false } : {}) });
+    return { ok: false, resumed: false, error: result.error };
+  }
+  if (result.data?.host?.id !== proof.host.id || result.data?.server !== server || result.data?.host?.connected !== true) {
+    return mismatch();
+  }
+  const id = installationId(state);
+  writeState(loc, { phase: 'needs-verification', issue: null, installationId: id });
+  saveJSON(path.join(loc.stateDir, 'connection.json'), { ...proof, installation: installation(loc, id) });
+  return { ok: true, resumed: true, server, host: { id: proof.host.id, connected: true } };
 }
 function terminalDiagnostic(proof, engine) {
   const value = proof.terminalDiagnostic;
@@ -299,20 +342,44 @@ export async function verify(options = {}) {
   const ctx = await context({ ...options, freshDependencies: true });
   return operation(ctx, () => verifyInternal(ctx, options));
 }
-// Stop the host this plugin started, before its Omnigent is replaced. Returns a failed result to give
-// back, or null to go on. Nothing is stopped when the disk could not take the new copy.
-async function prepareReplacement(ctx, loc, diskLow = lowDisk) {
+// What `repair --update` does before it replaces the plugin's Omnigent: refuse when the disk could not take the
+// replacement (nothing is stopped then), otherwise stop the host the plugin started. Returns { refusal } with a
+// failed result to give back, or { stopped } (true when a host of this plugin was stopped and has to be started again).
+async function prepareReplacement(ctx, loc, diskLow = replacementShortage) {
   const entry = ctx.dependencies.omnigent;
-  if (!entry?.available || !isManaged(entry, loc.stateDir)) return null;
+  if (!entry?.available || !isManaged(entry, loc.stateDir)) return { stopped: false };
   const fail = error => {
     writeState(loc, { phase: 'error', issue: error });
-    return { ok: false, ...stateOf(loc) };
+    return { refusal: { ok: false, ...stateOf(loc) }, stopped: false };
   };
-  if (diskLow(loc.stateDir)) {
-    return fail({ code: 'OMNIGENT_UPGRADE_PENDING', message: '磁碟可用空間不足 1 GiB，尚未停止主機也未更換 Omnigent；請先釋出空間。' });
+  const shortage = await diskLow(loc.stateDir, { run: runCommand });
+  if (shortage) {
+    const notice = upgradeNotice({ from: String(entry.version ?? ''), to: wantedOmnigentVersion(ctx.env), reason: 'low-disk',
+      ...(typeof shortage === 'object' ? { free: shortage.free, needed: shortage.needed } : {}) });
+    return fail({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details: [notice.hints.en] });
   }
   const stopped = await ctx.call('stop_host', {});
-  return stopped.ok ? null : fail(stopped.error);
+  if (!stopped.ok) {
+    // A host that was asked to exit and has not left yet may still go; nothing is replaced, and what starts it again is said.
+    return fail(stopped.error?.code === 'HOST_STOP_TIMEOUT'
+      ? { ...stopped.error, details: [...(Array.isArray(stopped.error.details) ? stopped.error.details : []), 'The host was asked to exit and may still stop by itself. If it does, start it again with: pi-omnigent repair'] }
+      : stopped.error);
+  }
+  // A host that was not there, or that someone else manages, was not stopped by this plugin: nothing to start again.
+  return { stopped: stopped.data?.stopped === true };
+}
+
+// `repair --update` stopped the plugin's host and then did not replace Omnigent (it was refused, or failed and the
+// old copy is back): start the old host again from the receipts, or say plainly that it is stopped and what starts it.
+async function restartStoppedHost(options, dependencies, loc) {
+  const stoppedMessage = 'The plugin\'s Omnigent host was stopped for the update and is not running. Start it again with: pi-omnigent repair';
+  if (!dependencies?.omnigent?.available) return { restarted: false, detail: stoppedMessage };
+  try {
+    const ctx = await context({ ...options, dependencies });
+    const resumed = await resumeFromReceipts(ctx);
+    if (resumed.ok === true && resumed.resumed === true) return { restarted: true };
+    return { restarted: false, detail: stoppedMessage };
+  } catch { return { restarted: false, detail: stoppedMessage }; }
 }
 export async function initialize(options = {}) {
   const initial = await context(options); const { loc, env } = initial;
@@ -330,17 +397,33 @@ export async function initialize(options = {}) {
     const install = options.install || installDependencies;
     // `repair --update` is the consent to replace the Omnigent a host may be running from, so the
     // plugin's own host is stopped first (login and registration stay) and started again below.
+    let stopped = false;
     if (options.update === true && !options.dependencies) {
-      const refused = await prepareReplacement(initial, loc, options.diskLow);
-      if (refused) return refused;
+      const prepared = await prepareReplacement(initial, loc, options.diskLow);
+      if (prepared.refusal) return prepared.refusal;
+      stopped = prepared.stopped;
     }
-    const dependencies = options.dependencies || await install({ env, home: loc.home, stateDir: loc.stateDir, update: options.update === true, fresh: true });
+    let dependencies;
+    try {
+      dependencies = options.dependencies || await install({ env, home: loc.home, stateDir: loc.stateDir, update: options.update === true, fresh: true, hostStopped: stopped });
+    } catch (error) {
+      // The host this command stopped is not left stopped by a failure nobody expected.
+      if (stopped) await restartStoppedHost(options, initial.dependencies, loc);
+      throw error;
+    }
     if (dependencies.ok === false || !dependencies.omnigent?.available) {
       const pending = dependencies.upgrade?.state === 'pending';
-      writeState(loc, { phase: 'error', issue: pending
-        ? { code: 'OMNIGENT_UPGRADE_PENDING', message: 'Omnigent 尚未更換：仍有程序從目前的安裝執行。', details: dependencies.issues || [] }
-        : { code: 'DEPENDENCIES_MISSING', message: '依賴安裝未完成。', details: dependencies.issues || [] } });
-      return { ok: false, ...stateOf(loc), dependencies };
+      const notice = pending ? upgradeNotice(dependencies.upgrade) : null;
+      const details = [...(dependencies.issues || [])];
+      // The host this command stopped is started again whatever went wrong: the old Omnigent is still (or again) there.
+      const back = stopped ? await restartStoppedHost(options, dependencies, loc) : null;
+      if (back && !back.restarted) details.push(back.detail);
+      const issue = pending
+        ? { code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details }
+        : { code: 'DEPENDENCIES_MISSING', message: '依賴安裝未完成。', details };
+      // A host that is running again leaves the phase `resumeFromReceipts` set; otherwise this is an error state.
+      if (!back?.restarted) writeState(loc, { phase: 'error', issue });
+      return { ok: false, ...stateOf(loc), issue, dependencies, ...(back ? { hostRestarted: back.restarted === true } : {}) };
     }
     const ctx = await context({ ...options, dependencies });
     const local = await ctx.call('status', { ...(server ? { server } : {}) });
@@ -374,6 +457,14 @@ export async function initialize(options = {}) {
   });
 }
 export async function repair(options = {}) { return initialize({ ...options, enable: true }); }
+/**
+ * `pi-omnigent install-dependencies`: the installation step of repair on its own, under the lock every other
+ * operation takes. Two replacements of the same tool directory at once would take it away from each other.
+ */
+export async function installDependenciesLocked(options = {}) {
+  const loc = { ...locations(options.env || process.env), ...(options.loc || {}) };
+  return operation({ loc }, () => (options.install || installDependencies)({ home: loc.home, stateDir: loc.stateDir, update: options.update === true }));
+}
 /** Remove only this server's local login and wait for this host to go offline. */
 export async function disconnect(options = {}) {
   const ctx = await context(options); const { loc, call } = ctx;

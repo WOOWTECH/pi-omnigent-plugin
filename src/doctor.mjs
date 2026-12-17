@@ -12,6 +12,10 @@ const HINTS = { REAL_WEB_STALE: 'run pi-omnigent doctor --fix', LOGIN_REQUIRED: 
   LAUNCHER_NOT_INSTALLED: 'run pi-omnigent install-host', VERIFICATION_INCOMPLETE: 'verify each engine from Settings → Omnigent',
   OMNIGENT_UPGRADE_PENDING: 'run pi-omnigent repair --update when running conversations may end',
   DATA_DIR_UNSAFE: 'point OMNIGENT_DATA_DIR at a real directory you own, then run pi-omnigent repair' };
+// What to do first, by the reason an upgrade is pending (the command that finishes it follows).
+const UPGRADE_LEAD = { 'in-use': 'when running conversations may end, run', 'low-disk': 'free some disk space, then run',
+  'download-failed': 'check the network and the package index, then run', 'verify-failed': 'to try again, run', 'rolled-back': 'to try again, run',
+  'newer-installed': 'to install the pinned release anyway (running conversations end), run' };
 // Package sources are paths or git/npm specs; never echo URL credentials.
 const redact = source => typeof source === 'string' ? source.replace(/\/\/[^/@\s]*@/, '//***@') : null;
 
@@ -47,7 +51,16 @@ function hostCheck(current) {
 function omnigentCheck(current) {
   if (!current) return check('skip', null, { reason: 'status-unavailable' });
   const details = { version: current.omnigentVersion || null };
-  return current.upgrade ? check('warn', 'OMNIGENT_UPGRADE_PENDING', { ...details, wanted: current.upgrade.to }) : check('ok', null, details);
+  const upgrade = current.upgrade;
+  // Why it is pending and what finishes it come from status (src/upgrade-text.mjs): the hint shown is that command.
+  return upgrade ? check('warn', 'OMNIGENT_UPGRADE_PENDING', { ...details, wanted: upgrade.to,
+    ...(typeof upgrade.reason === 'string' ? { reason: upgrade.reason } : {}),
+    ...(typeof upgrade.damage === 'string' ? { damage: upgrade.damage } : {}),
+    ...(typeof upgrade.detail === 'string' ? { detail: upgrade.detail } : {}),
+    ...(Array.isArray(upgrade.blockers) ? { blockers: upgrade.blockers.map(item => ({ pid: item.pid, program: item.program, ...(item.host ? { host: true } : {}) })) } : {}),
+    ...(Number.isFinite(upgrade.free) ? { free: upgrade.free, needed: upgrade.needed } : {}),
+    ...(typeof upgrade.command === 'string' ? { command: upgrade.command } : {}),
+    ...(typeof upgrade.hints?.en === 'string' ? { explanation: upgrade.hints.en } : {}) }) : check('ok', null, details);
 }
 
 // OMNIGENT_DATA_DIR as the host receives it. Omnigent refuses a symlinked, foreign or non-directory
@@ -77,7 +90,8 @@ function loginCheck(current) {
 }
 
 function issueCheck(current, failure) {
-  const state = isCode(current?.issue?.code) ? current.issue.code : null;
+  // The upgrade notice status derives for the Settings page is already the `omnigent` check.
+  const state = isCode(current?.issue?.code) && current.issue.derived !== true ? current.issue.code : null;
   const adapter = failure || (isCode(current?.error?.code) ? current.error.code : null);
   const codes = [state, adapter].filter(Boolean);
   if (!codes.length) return check('ok', null);
@@ -121,7 +135,10 @@ function summary(name, item) {
       : `${item.recorded || 'none'} ${missing ? missing.problem : 'unusable'}; ${item.realWeb ? `fallback ${item.realWeb} (${item.source})` : 'no runnable pi-web'}`;
   }
   if (name === 'host') return [item.id, item.connected ? 'online' : 'offline', item.state, item.manager && `manager ${item.manager}`].filter(Boolean).join(' ');
-  if (name === 'omnigent') return [item.version, item.wanted && `-> ${item.wanted}`].filter(Boolean).join(' ');
+  if (name === 'omnigent') return [item.version, item.wanted && `-> ${item.wanted}`, (item.reason || item.damage) && `(${[item.reason, item.damage].filter(Boolean).join(', ')})`,
+    item.blockers?.length && `running: ${item.blockers.slice(0, 3).map(entry => `pid ${entry.pid}${entry.host ? ' host' : ''} ${entry.program}`).join(', ')}${item.blockers.length > 3 ? ', ...' : ''}`,
+    Number.isFinite(item.free) && `free ${Math.floor(item.free / 1048576)} MiB, needed ${Math.ceil(item.needed / 1048576)} MiB`,
+    item.detail].filter(Boolean).join(' ');
   if (name === 'dataDir') return [item.path, item.linked && `(link ${item.configured})`, item.reason].filter(Boolean).join(' ');
   if (name === 'login') return [item.phase, item.server].filter(Boolean).join(' ');
   return [item.state, item.adapter].filter(Boolean).join(' ');
@@ -132,7 +149,8 @@ export function formatDoctor(report) {
   const lines = [`pi-omnigent doctor (${report.mode})`];
   if (report.fix) lines.push(`fix   realWeb      ${report.fix.status}${report.fix.code ? ` ${report.fix.code}` : ''}${report.fix.to ? ` -> ${report.fix.to}` : ''}`);
   for (const [name, item] of Object.entries(report.checks)) {
-    const hint = HINTS[item.code] ? ` (${HINTS[item.code]})` : '';
+    const hint = name === 'omnigent' && item.reason && item.command ? ` (${UPGRADE_LEAD[item.reason] ?? 'run'} ${item.command})`
+      : HINTS[item.code] ? ` (${HINTS[item.code]})` : '';
     lines.push(`${item.status.padEnd(5)} ${name.padEnd(12)} ${[item.code, summary(name, item)].filter(Boolean).join(' ')}${hint}`.trimEnd());
   }
   lines.push(`result: ${!report.ok ? report.issues.join(', ') : report.issues.length ? `ok, warnings ${report.issues.join(', ')}` : 'ok'}`);

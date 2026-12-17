@@ -10,6 +10,8 @@ import { doctor, formatDoctor } from '../src/doctor.mjs';
 import { connectWithPassword, readPasswordStdin } from '../src/connect.mjs';
 import { installHost, loadPiSdk } from '../src/web.mjs';
 import { saveJSON } from '../src/common.mjs';
+import { writeAttempt } from '../src/replace.mjs';
+import { installEnv } from './helpers/fake-world.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(root, 'bin/cli.mjs');
@@ -248,6 +250,46 @@ test('doctor warns, without failing, about a managed Omnigent that is not the pi
   assert.match(text, /warn\s+omnigent\s+OMNIGENT_UPGRADE_PENDING 0\.16\.0 -> 0\.23\.0/);
   assert.match(text, /pi-omnigent repair --update/);
   assert.match(text, /^result: ok, warnings OMNIGENT_UPGRADE_PENDING$/m);
+});
+
+test('doctor says why the upgrade is pending and what finishes it, and counts the upgrade once', async t => {
+  const f = fixture(t); signedIn(f); await healthyLauncher(f);
+  f.options.dependencies.omnigent = { ...f.options.dependencies.omnigent, version: '0.16.0', path: path.join(f.loc.stateDir, 'bin', 'omnigent') };
+  const MIB = 1024 ** 2;
+  const cases = [
+    [{ reason: 'in-use', blockers: [{ pid: 4200, program: 'bin/python', host: true }, { pid: 4201, program: 'bin/omnigent' }], blockerCount: 2 },
+      /warn\s+omnigent\s+OMNIGENT_UPGRADE_PENDING 0\.16\.0 -> 0\.23\.0 \(in-use\) running: pid 4200 host bin\/python, pid 4201 bin\/omnigent \(when running conversations may end, run pi-omnigent repair --update\)/],
+    [{ reason: 'low-disk', free: 700 * MIB, needed: 2300 * MIB }, /\(low-disk\) free 700 MiB, needed 2300 MiB \(free some disk space, then run pi-omnigent repair --update\)/],
+    [{ reason: 'download-failed', detail: "Failed to fetch: 'http://index.invalid': Connection refused" }, /\(download-failed\) Failed to fetch: 'http:\/\/index\.invalid': Connection refused \(check the network and the package index, then run pi-omnigent repair --update\)/],
+    [{ reason: 'verify-failed', detail: 'it reports 0.99.0' }, /\(verify-failed\) it reports 0\.99\.0 \(to try again, run pi-omnigent repair --update\)/],
+    [{ reason: 'rolled-back', detail: 'uv timed out' }, /\(rolled-back\) uv timed out \(to try again, run pi-omnigent repair --update\)/],
+  ];
+  for (const [fields, pattern] of cases) {
+    writeAttempt(f.loc.stateDir, { state: 'pending', from: '0.16.0', to: '0.23.0', ...fields });
+    const report = await doctor(f.options);
+    const check = report.checks.omnigent;
+    assert.equal(check.status, 'warn', fields.reason);
+    assert.equal(check.reason, fields.reason);
+    assert.equal(check.command, 'pi-omnigent repair --update');
+    assert.match(check.explanation, /pi-omnigent repair --update/);
+    assert.equal(report.ok, true);
+    assert.deepEqual(report.issues, ['OMNIGENT_UPGRADE_PENDING'], 'the notice the Settings page shows is not a second warning');
+    assert.equal(report.checks.issue.status, 'ok');
+    assert.match(formatDoctor(report), pattern, fields.reason);
+  }
+  writeAttempt(f.loc.stateDir, { state: 'pending', from: '0.16.0', to: '0.23.0', reason: 'rollback-failed', detail: 'the old copy could not be put back (EACCES)' });
+  const text = formatDoctor(await doctor(f.options));
+  assert.match(text, /\(rollback-failed\) the old copy could not be put back \(EACCES\) \(run pi-omnigent repair\)/);
+});
+
+test('doctor names a damaged managed copy of the pinned version', async t => {
+  const f = fixture(t); signedIn(f); await healthyLauncher(f);
+  f.options.dependencies.omnigent = { ...f.options.dependencies.omnigent, version: '0.23.0', path: path.join(f.loc.stateDir, 'bin', 'omnigent') };
+  installEnv(f.loc.stateDir, '0.23.0', { damaged: 'unreadable-distribution' });
+  const report = await doctor(f.options);
+  assert.equal(report.checks.omnigent.status, 'warn');
+  assert.equal(report.checks.omnigent.damage, 'unreadable-distribution');
+  assert.match(formatDoctor(report), /OMNIGENT_UPGRADE_PENDING 0\.23\.0 -> 0\.23\.0 \(unreadable-distribution\)/);
 });
 
 test('doctor fails a data directory that Omnigent would refuse, and reports why', async t => {

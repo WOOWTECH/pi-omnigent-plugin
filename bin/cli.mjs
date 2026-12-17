@@ -3,9 +3,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { locations, saveJSON, safeError } from '../src/common.mjs';
 import path from 'node:path';
-import { initialize, status, catalog, verify, repair, disconnect, setEnabled, enabled, FULL_CATALOG_WAIT_MS } from '../src/runtime.mjs';
+import { initialize, status, catalog, verify, repair, disconnect, setEnabled, enabled, installDependenciesLocked, FULL_CATALOG_WAIT_MS } from '../src/runtime.mjs';
 import { installHost, uninstallHost, packageLifecycle, boot, launchWeb, ensureOnboarding } from '../src/web.mjs';
-import { installDependencies } from '../src/installer.mjs';
 import { acceptance } from '../src/acceptance.mjs';
 import { doctor, formatDoctor } from '../src/doctor.mjs';
 import { connectWithPassword, readPasswordStdin, setupFieldsValid } from '../src/connect.mjs';
@@ -64,7 +63,7 @@ try {
     // Passwords are collected by the Pi extension's masked component, never argv.
     print(await (command === 'repair' ? repair : initialize)({ server: option('--server'), update: args.includes('--update'), verify: args.includes('--verify') && !args.includes('--no-verify') }));
   } else if (command === 'install-dependencies') {
-    print(await installDependencies({ home: loc.home, stateDir: loc.stateDir, update: args.includes('--update') }));
+    print(await installDependenciesLocked({ update: args.includes('--update') }));
   } else if (command === 'install-host') print(await installHost({ loc }));
   else if (command === 'onboarding') print(await ensureOnboarding({ loc }));
   else if (command === 'install-ui') print(refuseNativeSettings(await installUi({ ...(option('--prebuilt-root') ? { prebuiltRoot: option('--prebuilt-root') } : {}) })));
