@@ -71,6 +71,9 @@ def maintenance_message(reason: str) -> str:
         return ("Omnigent 維護保留檢查不通過（原因：unsafe-source-file）：有檔案是硬連結、不是一般檔案或過大，"
                 "最常見的是 Linux 上由外掛 0.3.34 以前安裝、與 uv 快取共用檔案的 Omnigent；"
                 "請執行 pi-omnigent repair --update 重新安裝後再試。")
+    if reason == "legacy-core-not-guarded":
+        return ("Omnigent 維護保留檢查不通過（原因：legacy-core-not-guarded）：目前安裝的是舊版 Omnigent 0.16.0，"
+                "而且還沒有套用維護保留修補；請執行 pi-omnigent repair --update 升級到 0.23.0。")
     return f"Omnigent 維護保留檢查未完成（原因：{reason}）；請執行修復。"
 
 
@@ -257,6 +260,9 @@ class Plugin:
         self.home = Path(os.environ.get("HOME", str(Path.home())))
         self.config_home = Path(request.get("configHome") or os.environ.get("OMNIGENT_CONFIG_HOME") or self.home / ".omnigent")
         self.data_dir = Path(request.get("dataDir") or os.environ.get("OMNIGENT_DATA_DIR") or self.config_home)
+        if self.data_dir.is_absolute():
+            # Before anything is derived from it: the host and the process receipt see the real directory.
+            self.data_dir = self.real_data_dir(self.data_dir)
         self.state_dir = Path(request.get("stateDir") or self.data_dir / "pi-web-plugin")
         self.workspace = Path(request.get("workspace") or self.home)
         for path in (self.config_home, self.data_dir, self.state_dir, self.workspace):
@@ -277,6 +283,43 @@ class Plugin:
         self.sleep = sleeper
         self.clock = clock
         self.probe_submit = probe_submit or self.submit_owned_probe_draft
+
+    @staticmethod
+    def real_data_dir(path: Path) -> Path:
+        """OMNIGENT_DATA_DIR must name a real directory.
+
+        Omnigent 0.23.0 keeps its native bridges below it and refuses a symlinked one ("refusing
+        to use ...: is a symlink"), so a link is replaced by the directory it points at before the
+        host sees it. A path that does not exist yet is left alone (Omnigent creates it); a
+        dangling link or a file cannot work at all and is reported instead of started on.
+        """
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return path
+        except OSError:
+            raise PluginError("data_dir_unsafe", "無法讀取 Omnigent 資料目錄；請確認 OMNIGENT_DATA_DIR 指向可用的真實目錄。") from None
+        if stat.S_ISLNK(info.st_mode):
+            try:
+                path = path.resolve(strict=True)
+                info = path.lstat()
+            except OSError:
+                raise PluginError("data_dir_unsafe", "Omnigent 資料目錄是失效的符號連結；請讓 OMNIGENT_DATA_DIR 指向真實目錄。") from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise PluginError("data_dir_unsafe", "Omnigent 資料目錄不是目錄；請讓 OMNIGENT_DATA_DIR 指向真實目錄。")
+        return path
+
+    @staticmethod
+    def same_directory(value: object, expected: Path) -> bool:
+        """A host started under another spelling of the same directory (a link versus its target) still matches."""
+        if not isinstance(value, str) or not value:
+            return False
+        if value == str(expected):
+            return True
+        try:
+            return os.path.realpath(value) == os.path.realpath(expected)
+        except (OSError, ValueError):
+            return False
 
     def close(self) -> None:
         for client in self._clients:
@@ -734,10 +777,17 @@ class Plugin:
                 raise ValueError("preservation refused")
             reason = "unexpected-guard-result"
             proof = json.loads(checked.stdout)
+            # Audited cores and the overlay each must carry. 0.23.0 is the core this plugin installs
+            # and patches; 0.16.0 (the previous audit) is accepted only as already guarded
+            # ("verified"), so a host that is still running from it is not reported as broken
+            # while the upgrade to 0.23.0 waits for a moment when no host runs.
+            audited = {"0.23.0": "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d",
+                       "0.16.0": "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"}
+            core = proof.get("coreVersion") if isinstance(proof, dict) else None
             if (not isinstance(proof, dict) or proof.get("schema") != "plugin-native-maintenance-preservation/v2" or proof.get("ok") is not True
-                    or proof.get("sourceSha256") != "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d"
+                    or not isinstance(core, str) or proof.get("sourceSha256") != audited.get(core)
                     or proof.get("state") not in ("applied", "verified") or proof.get("sdkImported") is not False
-                    or proof.get("distribution") != "omnigent" or proof.get("coreVersion") != "0.23.0"
+                    or proof.get("distribution") != "omnigent" or (core != "0.23.0" and proof.get("state") != "verified")
                     or proof.get("consoleEntryPoint") != "omnigent.cli:main"
                     or proof.get("consoleScriptValidated") is not True
                     or proof.get("pythonExecutable") != sys.executable
@@ -947,8 +997,8 @@ class Plugin:
                     if not any('omnigent' in part for part in argv[:start]):
                         continue
                     env = dict(entry.split('=', 1) for entry in (process / 'environ').read_bytes().decode().split('\0') if '=' in entry)
-                    config_matches = env.get('OMNIGENT_CONFIG_HOME') == str(self.config_home)
-                    data_matches = env.get('OMNIGENT_DATA_DIR') == str(self.data_dir)
+                    config_matches = self.same_directory(env.get('OMNIGENT_CONFIG_HOME'), self.config_home)
+                    data_matches = self.same_directory(env.get('OMNIGENT_DATA_DIR'), self.data_dir)
                     if not config_matches and not data_matches:
                         continue
                     if (not config_matches or not data_matches or argv[start + 1:start + 3] != ['--server', server]
@@ -997,8 +1047,8 @@ class Plugin:
             start = argv.index("host")
             valid = self.process_matches(pid, 'omnigent') and argv[start + 1:start + 3] == ["--server", server]
             valid = valid and record.get("server") == server and process_stat.st_uid == os.getuid()
-            valid = valid and environ.get("OMNIGENT_CONFIG_HOME") == str(self.config_home)
-            valid = valid and environ.get("OMNIGENT_DATA_DIR") == str(self.data_dir)
+            valid = valid and self.same_directory(environ.get("OMNIGENT_CONFIG_HOME"), self.config_home)
+            valid = valid and self.same_directory(environ.get("OMNIGENT_DATA_DIR"), self.data_dir)
             identity = self.process_identity(pid)
             valid = valid and all(record[key] == identity.get(key) for key in ('processStart', 'bootId') if key in record)
         except (OSError, ValueError, UnicodeError):
@@ -1006,6 +1056,60 @@ class Plugin:
         if not valid:
             raise PluginError("host_process_mismatch", "無法確認插件管理的 host 程序；取消連結前請先檢查主機狀態。")
         return pid
+
+    @staticmethod
+    def process_gone(pid: int) -> bool:
+        """Exited, or dead and only waiting to be reaped (a zombie keeps its /proc entry)."""
+        try:
+            text = Path(f"/proc/{pid}/stat").read_text()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return text[text.rfind(")") + 2:].split()[0] in ("Z", "X")
+
+    def stop_host(self) -> dict:
+        """Stop the host this plugin started, keeping the login, the registration and every receipt.
+
+        `pi-omnigent repair --update` calls it before the managed Omnigent is replaced: files
+        replaced under a running host make it refuse new conversations. Unlike disconnect() this
+        clears no credential, and it signals only a process that managed_host_pid() proves is this
+        installation's host (HOST_PROCESS_MISMATCH otherwise). A host owned by a deployment
+        supervisor is not the plugin's to stop. SIGTERM only: a host that does not leave within the
+        wait is reported (HOST_STOP_TIMEOUT), never killed.
+        """
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor = os.open(self.state_dir / "host-launch.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(descriptor, "r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            record = self.host_process_record()
+            if not record:
+                return {"stopped": False, "reason": "no-managed-host"}
+            if self.local_host()["managerRunning"]:
+                return {"stopped": False, "reason": "kit-managed"}
+            server = record.get("server")
+            if not isinstance(server, str) or not server:
+                raise PluginError("host_process_mismatch", "既有 host 程序回條不正確。")
+            try:
+                pid = self.managed_host_pid(server, record=record)
+            except PluginError as error:
+                # A receipt from before a restart whose PID now belongs to something else: the host it
+                # named is gone, and the process that holds the PID is never signaled.
+                if error.code == "HOST_PROCESS_MISMATCH" and self.proven_stale_process(record):
+                    return {"stopped": False, "reason": "stale-record"}
+                raise
+            if pid is None:
+                return {"stopped": False, "reason": "not-running"}
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return {"stopped": True, "reason": "already-exited"}
+            deadline = self.clock() + self.timeout(default=60)
+            while not self.process_gone(pid):
+                if self.clock() >= deadline:
+                    raise PluginError("host_stop_timeout", "已通知插件管理的 host 結束，但它尚未離開；請稍候再試，或先手動停止該 host。")
+                self.sleep(1)
+            return {"stopped": True, "reason": "terminated"}
 
     def disconnect(self) -> dict:
         server = self.server()
@@ -1346,7 +1450,7 @@ def dispatch(request: dict, **dependencies) -> dict:
     if not isinstance(request, dict):
         raise PluginError("invalid_request", "請提供 JSON object。")
     action = request.get("action")
-    if action not in ("status", "catalog", "connect", "resume", "verify", "disconnect"):
+    if action not in ("status", "catalog", "connect", "resume", "verify", "disconnect", "stop_host"):
         raise PluginError("invalid_action", "不支援此 Omnigent 操作。")
     plugin = Plugin(request, **dependencies)
     try:

@@ -1,6 +1,6 @@
 {
   "name": "@woowtech/pi-omnigent-plugin",
-  "version": "0.3.44-antigravity.0",
+  "version": "0.3.45-antigravity.0",
   "description": "Install Omnigent and connect existing Pi Web engines through Settings, with actual conversation verification.",
   "type": "module",
   "license": "MIT",
@@ -50,6 +50,8 @@
     "src/native-maintenance/apply_maintenance_patch.py",
     "src/native-maintenance/source-lock.json",
     "src/native-maintenance/overlay/omnigent/native/native_bridge_common.py",
+    "src/native-maintenance/legacy/0.16.0/source-lock.json",
+    "src/native-maintenance/legacy/0.16.0/overlay/omnigent/native/native_bridge_common.py",
     "src/native-maintenance/bundle-provenance.json",
     "docs/maintenance-preservation.md",
     "src/native-maintenance/console-entry.body.py",

@@ -16,6 +16,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 AFTER = "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d"
+# The guarded 0.16.0 overlay of plugin 0.3.44: accepted only as already-applied (verify-only) while hosts
+# still run the older Omnigent that the plugin has not yet replaced.
+LEGACY_AFTER = "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"
 TREE = ast.parse((ROOT / "src/omnigent.py").read_text())
 ORIGINAL_CLASS = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == "Plugin")
 
@@ -149,6 +152,36 @@ class AdapterGuardTests(unittest.TestCase):
         self.assertFalse(any(k in options['env'] for k in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONPYCACHEPREFIX')))
         self.assertEqual(options['env']['PYTHONNOUSERSITE'], '1')
         self.assertEqual(options['env']['PYTHONSAFEPATH'], '1')
+
+    def test_a_guarded_older_core_is_accepted_only_as_verified_with_its_own_audited_hash(self):
+        legacy = {**self.proof, "coreVersion": "0.16.0", "sourceSha256": LEGACY_AFTER}
+        self.proof = legacy
+        self.assertEqual(self.plugin.ensure_host('https://fixture.invalid'), 'kit')
+        self.assertEqual([e[0] for e in self.events], ['guard', 'local-host'])
+        for name, value in (
+            ('applied by the guard, never for an older core', {**legacy, "state": "applied"}),
+            ('the 0.23.0 hash claimed for the older core', {**legacy, "sourceSha256": AFTER}),
+            ('the older hash claimed for 0.23.0', {**legacy, "coreVersion": "0.23.0"}),
+            ('an unaudited core version', {**legacy, "coreVersion": "0.17.0"}),
+            ('no core version', {k: v for k, v in legacy.items() if k != "coreVersion"}),
+            ('a non-text core version', {**legacy, "coreVersion": 16}),
+        ):
+            with self.subTest(name):
+                self.events.clear()
+                self.proof = value
+                with self.assertRaises(self.error) as caught:
+                    self.plugin.ensure_host('https://fixture.invalid')
+                self.assertEqual(caught.exception.code, 'MAINTENANCE_PRESERVATION_REQUIRED')
+                self.assertFalse(any(e[0] == 'spawn' for e in self.events))
+
+    def test_an_unguarded_older_core_is_told_to_update_not_to_force_anything(self):
+        self.refusal = json.dumps({"ok": False, "code": "MAINTENANCE_PRESERVATION_REQUIRED", "reason": "legacy-core-not-guarded"})
+        with self.assertRaises(self.error) as caught:
+            self.plugin.ensure_host('https://fixture.invalid')
+        self.assertEqual(caught.exception.code, 'MAINTENANCE_PRESERVATION_REQUIRED')
+        self.assertIn('legacy-core-not-guarded', caught.exception.message)
+        self.assertIn('pi-omnigent repair --update', caught.exception.message)
+        self.assertFalse(any(e[0] == 'spawn' for e in self.events))
 
     def test_connect_and_resume_both_use_guarded_ensure_host_boundary(self):
         for name in ('connect', 'resume'):

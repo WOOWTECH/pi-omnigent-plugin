@@ -99,7 +99,7 @@ try {
       print({ phase: 'activated', host, setup: 'settings-required' });
     }
   } else {
-    print({ usage: 'pi-omnigent activate | onboarding | acceptance [--chat] [--engine ENGINE --model MODEL] | status | doctor [--json] [--fix] | connect --server URL --username NAME --password-stdin | catalog | verify [--engine claude|codex|pi] | initialize [--server URL] | disconnect | repair | install-dependencies | install-host | install-ui [--prebuilt-root PATH] | cleanup-ui [--dry-run|--apply] | launch-web | enable | disable' });
+    print({ usage: 'pi-omnigent activate | onboarding | acceptance [--chat] [--engine ENGINE --model MODEL] | status | doctor [--json] [--fix] | connect --server URL --username NAME --password-stdin | catalog | verify [--engine claude|codex|pi] | initialize [--server URL] | disconnect | repair [--update] | install-dependencies [--update] | install-host | install-ui [--prebuilt-root PATH] | cleanup-ui [--dry-run|--apply] | launch-web | enable | disable' });
     process.exitCode = 2;
   }
 } catch (error) {

@@ -6,13 +6,46 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+/**
+ * Omnigent 0.23.0 keeps its native bridges (codex-native, antigravity-native, ...) below
+ * OMNIGENT_DATA_DIR and refuses to use that directory when it is a symlink ("refusing to use
+ * <dir>: is a symlink"), a directory of another user, or not a directory at all. So the directory
+ * the plugin hands the host must be real. This looks at one candidate without touching it:
+ *   ok       a real directory (`linked` says the configured path was a symlink to it; `path` is the
+ *            directory it points at, which is what the host gets)
+ *   missing  does not exist yet; Omnigent creates it, so the configured path is kept
+ *   unsafe   dangling link, not a directory, or owned by another user (`reason`); the configured
+ *            path is kept so nothing is silently redirected
+ */
+export function inspectDataDir(dir) {
+  const configured = String(dir);
+  const result = (state, extra = {}) => ({ state, configured, path: configured, linked: false, ...extra });
+  let info;
+  try { info = fs.lstatSync(configured); }
+  catch (error) { return error?.code === 'ENOENT' ? result('missing') : result('unsafe', { reason: 'unreadable' }); }
+  let real = configured, linked = false;
+  if (info.isSymbolicLink()) {
+    linked = true;
+    try { real = fs.realpathSync(configured); info = fs.lstatSync(real); }
+    catch { return result('unsafe', { linked, reason: 'dangling-link' }); }
+  }
+  if (!info.isDirectory()) return result('unsafe', { linked, reason: 'not-directory' });
+  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return result('unsafe', { linked, reason: 'foreign-owner' });
+  return result('ok', { path: real, linked });
+}
+/** The data directory as configured, before any link is resolved (OMNIGENT_DATA_DIR, else the config home). */
+export function configuredDataDir(env = process.env) {
+  return env.OMNIGENT_DATA_DIR || env.OMNIGENT_CONFIG_HOME || path.join(env.HOME || os.homedir(), '.omnigent');
+}
 export function locations(env = process.env) {
   const home = env.HOME || os.homedir();
   const agentDir = env.PI_CODING_AGENT_DIR || env.PI_AGENT_DATA_DIR || path.join(home, '.pi', 'agent');
+  // The host gets the real data directory, never a symlink to it (see inspectDataDir).
+  const dataDir = inspectDataDir(configuredDataDir(env));
   return { root: ROOT, home, agentDir,
     stateDir: env.PI_OMNIGENT_STATE_DIR || path.join(agentDir, 'omnigent-plugin'),
     omniDir: env.OMNIGENT_CONFIG_HOME || path.join(home, '.omnigent'),
-    omniDataDir: env.OMNIGENT_DATA_DIR || env.OMNIGENT_CONFIG_HOME || path.join(home, '.omnigent') };
+    omniDataDir: dataDir.path };
 }
 // How long a short-lived helper may take to answer: each `--version` probe in
 // installer.mjs, the lock helper below, and the adapter's engine probe

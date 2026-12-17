@@ -16,5 +16,25 @@
       "sha256": "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d"
     }
   },
-  "bundleManifest": "sha256 of the files object serialized as JSON with sorted keys and no spaces"
+  "bundleManifest": "sha256 of the files object serialized as JSON with sorted keys and no spaces",
+  "legacy": {
+    "0.16.0": {
+      "role": "verify-only: accepted solely as an install that already carries this reviewed overlay; never applied, never installed by this plugin",
+      "carriedFrom": "plugin 0.3.44-antigravity.0 (git 18cafac), bytes unchanged",
+      "stockSha256": "2a80d492f6f844a8da0e7dbb3e8aaec396a2bbd525f6d042ddc3cf2eed6bccc6",
+      "stockBytes": 8754,
+      "bundleManifestSha256": "10661d8a69392857a1be7c87f8675ee085af81b852705f58c8938dcd81066706",
+      "sourceLockSha256": "3a3a30222dec807e18f785f34b1fc4201251d4ba43e005c7c8e510edb62133ab",
+      "files": {
+        "src/native-maintenance/legacy/0.16.0/overlay/omnigent/native/native_bridge_common.py": {
+          "bytes": 13872,
+          "sha256": "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"
+        },
+        "src/native-maintenance/legacy/0.16.0/source-lock.json": {
+          "bytes": 663,
+          "sha256": "3a3a30222dec807e18f785f34b1fc4201251d4ba43e005c7c8e510edb62133ab"
+        }
+      }
+    }
+  }
 }

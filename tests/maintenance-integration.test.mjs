@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { discover, installDependencies, runCommand } from '../src/installer.mjs';
-import { ensureMaintenance, MAINTENANCE_AFTER_SHA256 } from '../src/maintenance.mjs';
+import { ensureMaintenance, MAINTENANCE_AFTER_SHA256, LEGACY_MAINTENANCE } from '../src/maintenance.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const guard = path.join(root, 'src/maintenance_preservation.py');
@@ -15,7 +15,12 @@ const coreMetadata = await fs.readFile(path.join(root, 'tests/fixtures/maintenan
 const entryMetadata = await fs.readFile(path.join(root, 'tests/fixtures/maintenance-entry_points.txt'));
 const before = await fs.readFile(path.join(root, 'tests/fixtures/maintenance-native-bridge-common.before.py'));
 const after = await fs.readFile(path.join(root, 'src/native-maintenance/overlay', targetRelative));
+// The previously audited core (plugin 0.3.44): stock bytes of its wheel, and the overlay that guarded it.
+const legacyMetadata = await fs.readFile(path.join(root, 'tests/fixtures/legacy-0.16.0/maintenance-omnigent-METADATA'));
+const beforeLegacy = await fs.readFile(path.join(root, 'tests/fixtures/legacy-0.16.0/maintenance-native-bridge-common.before.py'));
+const afterLegacy = await fs.readFile(path.join(root, 'src/native-maintenance/legacy/0.16.0/overlay', targetRelative));
 const sha = raw => createHash('sha256').update(raw).digest('hex');
+const LEGACY_AFTER = LEGACY_MAINTENANCE['0.16.0'];
 const absent = () => ({ available: false, path: null });
 async function writable(directory) {
   await fs.chmod(directory, 0o700);
@@ -25,20 +30,26 @@ async function writable(directory) {
   }
 }
 async function fixtureRecord(f) {
-  const distribution = path.join(f.purelib, 'omnigent-0.23.0.dist-info');
+  const core = f.core ?? '0.23.0', stock = f.stock ?? before;
+  const dist = `omnigent-${core}.dist-info`;
+  const distribution = path.join(f.purelib, dist);
   const rows = [];
   for (const relative of ['omnigent/__init__.py', 'omnigent/cli.py',
-    'omnigent-0.23.0.dist-info/METADATA', 'omnigent-0.23.0.dist-info/entry_points.txt', path.relative(f.purelib, f.binary)]) {
+    `${dist}/METADATA`, `${dist}/entry_points.txt`, path.relative(f.purelib, f.binary)]) {
     const raw = await fs.readFile(path.resolve(f.purelib, relative));
     rows.push([relative.split(path.sep).join('/'), 'sha256=' + createHash('sha256').update(raw).digest('base64url'), String(raw.length)]);
   }
-  rows.push([targetRelative, 'sha256=' + createHash('sha256').update(before).digest('base64url'), String(before.length)]);
-  rows.push(['omnigent-0.23.0.dist-info/RECORD', '', '']);
+  rows.push([targetRelative, 'sha256=' + createHash('sha256').update(stock).digest('base64url'), String(stock.length)]);
+  rows.push([`${dist}/RECORD`, '', '']);
   await fs.writeFile(path.join(distribution, 'RECORD'), rows.map(row => row.join(',')).join('\n') + '\n');
 }
-async function fixture(t, { managed = true, source = before } = {}) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'maintenance-seam-'));
-  t.after(async () => { await writable(directory); await fs.rm(directory, { recursive: true, force: true }); });
+// `core` is the Omnigent version the synthetic wheel claims; `directory` reuses a test directory (a replaced install).
+async function fixture(t, { managed = true, source, core = '0.23.0', directory: reused } = {}) {
+  const legacy = core !== '0.23.0';
+  const stock = legacy ? beforeLegacy : before;
+  source ??= stock;
+  const directory = reused ?? await fs.mkdtemp(path.join(os.tmpdir(), 'maintenance-seam-'));
+  t.after(async () => { try { await writable(directory); } catch { /* already removed */ } await fs.rm(directory, { recursive: true, force: true }); });
   const stateDir = path.join(directory, 'state');
   const tool = managed ? path.join(stateDir, 'uv/tools/omnigent') : path.join(directory, 'image/omnigent');
   const venv = await runCommand('python3', ['-I', '-B', '-m', 'venv', '--without-pip', tool], { timeoutMs: 15_000 });
@@ -54,13 +65,13 @@ async function fixture(t, { managed = true, source = before } = {}) {
   const binary = path.join(tool, 'bin/omnigent');
   await fs.writeFile(binary, Buffer.concat([Buffer.from(`#!${python}\n`), consoleBody]), { mode: 0o700 });
   await fs.writeFile(path.join(purelib, 'omnigent/cli.py'), "raise AssertionError('SDK_IMPORT_FORBIDDEN_IN_SYNTHETIC_TEST')\n");
-  const distribution = path.join(purelib, 'omnigent-0.23.0.dist-info');
+  const distribution = path.join(purelib, `omnigent-${core}.dist-info`);
   await fs.mkdir(distribution);
-  await fs.writeFile(path.join(distribution, 'METADATA'), coreMetadata);
+  await fs.writeFile(path.join(distribution, 'METADATA'), legacy ? legacyMetadata.toString().replace('Version: 0.16.0', `Version: ${core}`) : coreMetadata);
   await fs.writeFile(path.join(distribution, 'entry_points.txt'), entryMetadata);
-  await fixtureRecord({ purelib, binary });
-  const entry = { available: true, path: binary, python, version: '0.23.0' };
-  return { directory, stateDir, tool, purelib, target, binary, python, entry,
+  await fixtureRecord({ purelib, binary, core, stock });
+  const entry = { available: true, path: binary, python, version: core };
+  return { directory, stateDir, tool, purelib, target, binary, python, entry, core, stock,
     env: { PATH: process.env.PATH, HOME: directory },
     check(extra = {}) { return ensureMaintenance(entry, { stateDir, env: this.env, run: runCommand, ...extra }); } };
 }
@@ -80,8 +91,10 @@ function installed(f, available = true) {
     python: { available: true, path: f.python, version: '3.11.2' },
     claude: absent(), codex: absent(), pi: absent(), tmux: absent(), bwrap: absent(), node: absent(), npm: absent() };
 }
+// Nothing runs from the synthetic tool and the disk has room, whatever this machine is doing.
+const idle = { inUse: async () => ({ inUse: false, known: true }), diskLow: () => false };
 function installOptions(f, extra) {
-  return { home: f.directory, stateDir: f.stateDir, env: f.env, platform: 'linux', arch: 'x64', ...extra };
+  return { ...idle, home: f.directory, stateDir: f.stateDir, env: f.env, platform: 'linux', arch: 'x64', ...extra };
 }
 
 test('locked fixture and payload are the exact reviewed before/after bytes', () => {
@@ -264,7 +277,7 @@ test('bytecode with a correct after-source header but foreign executable payload
 });
 test('package explicitly includes exact runtime payload files; brand/version and hook anchor stay intact', async () => {
   const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json')));
-  assert.equal(pkg.name, '@woowtech/pi-omnigent-plugin'); assert.equal(pkg.version, '0.3.44-antigravity.0');
+  assert.equal(pkg.name, '@woowtech/pi-omnigent-plugin'); assert.equal(pkg.version, '0.3.45-antigravity.0');
   const provenance = JSON.parse(await fs.readFile(path.join(root, 'src/native-maintenance/bundle-provenance.json')));
   const manifest = JSON.stringify(Object.fromEntries(Object.keys(provenance.files).sort()
     .map(name => [name, { bytes: provenance.files[name].bytes, sha256: provenance.files[name].sha256 }])));
@@ -351,4 +364,195 @@ test('existing hardlinked managed SDK stays blocked without reinstall or cache m
   assert.deepEqual(await sourceSnapshot(f.directory), baseline);
   assert.equal((await fs.stat(f.target)).ino, (await fs.stat(cached)).ino);
   assert.equal((await fs.stat(f.target)).nlink, 2);
+});
+
+// ---- the previously audited 0.16.0 (plugin 0.3.44): verified when already guarded, never patched ----
+//
+// Plugin 0.3.45 pins Omnigent 0.23.0, but a host that was started from a managed 0.16.0 keeps serving
+// until the install can be replaced (installer.mjs). Until then the old install must not be reported
+// broken, and nothing may ever write to it.
+
+test('locked legacy fixture and carried overlay are the exact bytes the previous release reviewed', () => {
+  assert.equal(sha(beforeLegacy), '2a80d492f6f844a8da0e7dbb3e8aaec396a2bbd525f6d042ddc3cf2eed6bccc6');
+  assert.equal(sha(afterLegacy), '68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962');
+  assert.equal(beforeLegacy.length, 8754);
+  assert.equal(afterLegacy.length, 13872);
+});
+test('the carried 0.16.0 files are packaged, recorded, and are the bytes the guard pins', async () => {
+  const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json')));
+  const provenance = JSON.parse(await fs.readFile(path.join(root, 'src/native-maintenance/bundle-provenance.json')));
+  const legacy = provenance.legacy['0.16.0'];
+  assert.match(legacy.role, /^verify-only/);
+  const manifest = JSON.stringify(Object.fromEntries(Object.keys(legacy.files).sort()
+    .map(name => [name, { bytes: legacy.files[name].bytes, sha256: legacy.files[name].sha256 }])));
+  assert.equal(sha(Buffer.from(manifest)), legacy.bundleManifestSha256);
+  const lockName = 'src/native-maintenance/legacy/0.16.0/source-lock.json';
+  const overlayName = 'src/native-maintenance/legacy/0.16.0/overlay/' + targetRelative;
+  assert.deepEqual(Object.keys(legacy.files).sort(), [overlayName, lockName].sort());
+  for (const [name, record] of Object.entries(legacy.files)) {
+    assert.ok(pkg.files.includes(name), `${name} must be in the package`);
+    const raw = await fs.readFile(path.join(root, name));
+    assert.equal(raw.length, record.bytes, name); assert.equal(sha(raw), record.sha256, name);
+  }
+  assert.equal(legacy.sourceLockSha256, legacy.files[lockName].sha256);
+  assert.equal(legacy.files[overlayName].sha256, LEGACY_AFTER);
+  assert.equal(legacy.stockSha256, sha(beforeLegacy)); assert.equal(legacy.stockBytes, beforeLegacy.length);
+  const lock = JSON.parse(await fs.readFile(path.join(root, lockName)));
+  assert.equal(lock.capturedCoreVersion, '0.16.0');
+  assert.equal(lock.files[0].beforeSha256, legacy.stockSha256); assert.equal(lock.files[0].afterSha256, LEGACY_AFTER);
+  // The guard pins the same bytes, so a swapped carried file cannot be accepted by editing the provenance alone.
+  const source = await fs.readFile(guard, 'utf8');
+  for (const hash of [legacy.stockSha256, LEGACY_AFTER, legacy.sourceLockSha256]) assert.ok(source.includes(hash), hash);
+});
+test('a guarded 0.16.0 install verifies read-only: no write, no bytecode, no metadata change', async t => {
+  const f = await fixture(t, { core: '0.16.0', source: afterLegacy });
+  const baseline = await sourceSnapshot(f.tool);
+  const proof = await f.check();
+  assert.deepEqual(proof, { ok: true, state: 'verified', sourceSha256: LEGACY_AFTER, coreVersion: '0.16.0', consoleScriptValidated: true, legacy: true });
+  assert.deepEqual(await sourceSnapshot(f.tool), baseline);
+  assert.deepEqual(await fs.readFile(f.target), afterLegacy);
+});
+test('a guarded 0.16.0 install also verifies through the real guard CLI with the exact fixed result', async t => {
+  const f = await fixture(t, { core: '0.16.0', source: afterLegacy });
+  const result = await runCommand(f.python, ['-I', '-B', guard, '--omnigent-bin', f.binary, '--state-dir', f.stateDir]);
+  assert.equal(result.code, 0, result.stdout);
+  const proof = JSON.parse(result.stdout);
+  assert.equal(proof.schema, 'plugin-native-maintenance-preservation/v2');
+  assert.equal(proof.state, 'verified'); assert.equal(proof.coreVersion, '0.16.0'); assert.equal(proof.legacy, true);
+  assert.equal(proof.sourceSha256, LEGACY_AFTER); assert.equal(proof.sdkImported, false);
+});
+test('an unpatched 0.16.0 install is refused as legacy-core-not-guarded and is never patched', async t => {
+  const f = await fixture(t, { core: '0.16.0' });
+  const baseline = await sourceSnapshot(f.tool);
+  assert.deepEqual(await f.check(), { ok: false, code: 'MAINTENANCE_PRESERVATION_REQUIRED', reason: 'legacy-core-not-guarded' });
+  assert.deepEqual(await sourceSnapshot(f.tool), baseline);
+  assert.deepEqual(await fs.readFile(f.target), beforeLegacy);
+});
+test('a 0.16.0 install with any other bytes, or with the 0.23.0 bytes, is refused and untouched', async t => {
+  for (const [name, source, reason] of [
+    ['edited overlay', Buffer.concat([afterLegacy, Buffer.from('\n# drift\n')]), 'unknown-installed-source'],
+    ['edited stock', Buffer.concat([beforeLegacy, Buffer.from('\n# drift\n')]), 'unknown-installed-source'],
+    ['the 0.23.0 overlay', after, 'unknown-installed-source'],
+    ['the 0.23.0 stock', before, 'unknown-installed-source'],
+  ]) {
+    const f = await fixture(t, { core: '0.16.0', source });
+    const baseline = await sourceSnapshot(f.tool);
+    assert.deepEqual(await f.check(), { ok: false, code: 'MAINTENANCE_PRESERVATION_REQUIRED', reason }, name);
+    assert.deepEqual(await sourceSnapshot(f.tool), baseline, name);
+  }
+});
+test('a core version nobody audited is refused, whatever its bytes', async t => {
+  for (const core of ['0.17.0', '0.22.9', '0.24.0', '0.26.0']) for (const source of [beforeLegacy, afterLegacy, before, after]) {
+    const f = await fixture(t, { core, source });
+    const result = await f.check();
+    assert.equal(result.ok, false, `${core}`);
+    assert.equal(result.code, 'MAINTENANCE_PRESERVATION_REQUIRED');
+  }
+});
+test('a hard-linked or symlinked 0.16.0 target is refused like the current core\'s', async t => {
+  const linked = await fixture(t, { core: '0.16.0', source: afterLegacy });
+  await fs.link(linked.target, path.join(linked.directory, 'cache-common.py'));
+  assert.equal((await linked.check()).reason, 'unsafe-source-file');
+  const symlinked = await fixture(t, { core: '0.16.0', source: afterLegacy });
+  const foreign = path.join(symlinked.directory, 'foreign.py');
+  await fs.writeFile(foreign, afterLegacy); await fs.unlink(symlinked.target); await fs.symlink(foreign, symlinked.target);
+  assert.equal((await symlinked.check()).ok, false);
+});
+test('a guarded 0.16.0 install with an unchecked bytecode cache is refused, as the current core is', async t => {
+  const f = await fixture(t, { core: '0.16.0', source: afterLegacy });
+  const compiled = await runCommand(f.python, ['-I', '-B', '-c',
+    'import importlib.util,os,py_compile,sys;c=importlib.util.cache_from_source(sys.argv[1]);os.makedirs(os.path.dirname(c));'
+    + 'py_compile.compile(sys.argv[1], cfile=c, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)', f.target]);
+  assert.equal(compiled.code, 0, compiled.stderr);
+  assert.deepEqual(await f.check(), { ok: false, code: 'MAINTENANCE_PRESERVATION_REQUIRED', reason: 'unverified-or-stale-bytecode' });
+});
+for (const relative of ['legacy/0.16.0/source-lock.json', 'legacy/0.16.0/overlay/' + targetRelative]) {
+  test(`tampered carried ${relative} is refused for a 0.16.0 install and cannot be used to accept it`, async t => {
+    const f = await fixture(t, { core: '0.16.0', source: afterLegacy }), copied = path.join(f.directory, 'copied-src');
+    await fs.mkdir(copied); await fs.copyFile(guard, path.join(copied, 'maintenance_preservation.py'));
+    await fs.cp(path.join(root, 'src/native-maintenance'), path.join(copied, 'native-maintenance'), { recursive: true });
+    await fs.appendFile(path.join(copied, 'native-maintenance', relative), '\n# DRIFT');
+    const baseline = await sourceSnapshot(f.tool);
+    const result = await runCommand(f.python, ['-I', '-B', path.join(copied, 'maintenance_preservation.py'),
+      '--omnigent-bin', f.binary, '--state-dir', f.stateDir]);
+    assert.equal(result.code, 1); assert.deepEqual(await sourceSnapshot(f.tool), baseline);
+    assert.deepEqual(JSON.parse(result.stdout), { ok: false, code: 'MAINTENANCE_PRESERVATION_REQUIRED', reason: 'packaged-review-pin-mismatch' });
+  });
+}
+test('a package that lost the carried 0.16.0 files refuses a 0.16.0 install and still guards 0.23.0', async t => {
+  const old = await fixture(t, { core: '0.16.0', source: afterLegacy }), copied = path.join(old.directory, 'copied-src');
+  await fs.mkdir(copied); await fs.copyFile(guard, path.join(copied, 'maintenance_preservation.py'));
+  await fs.cp(path.join(root, 'src/native-maintenance'), path.join(copied, 'native-maintenance'), { recursive: true });
+  await fs.rm(path.join(copied, 'native-maintenance/legacy'), { recursive: true });
+  const refused = await runCommand(old.python, ['-I', '-B', path.join(copied, 'maintenance_preservation.py'), '--omnigent-bin', old.binary, '--state-dir', old.stateDir]);
+  assert.equal(refused.code, 1);
+  assert.equal(JSON.parse(refused.stdout).ok, false);
+  const current = await fixture(t, { source: after });
+  await fs.copyFile(guard, path.join(current.directory, 'maintenance_preservation.py'));
+  await fs.cp(path.join(copied, 'native-maintenance'), path.join(current.directory, 'native-maintenance'), { recursive: true });
+  const verified = await runCommand(current.python, ['-I', '-B', path.join(current.directory, 'maintenance_preservation.py'), '--omnigent-bin', current.binary, '--state-dir', current.stateDir]);
+  assert.equal(verified.code, 0, verified.stdout);
+  assert.equal(JSON.parse(verified.stdout).coreVersion, '0.23.0');
+});
+test('a legacy proof is accepted only with the legacy hash and only as verified', async () => {
+  const valid = { schema: 'plugin-native-maintenance-preservation/v2', ok: true, state: 'verified', sourceSha256: LEGACY_AFTER,
+    purelib: '/own/purelib', sdkImported: false, distribution: 'omnigent', coreVersion: '0.16.0', consoleEntryPoint: 'omnigent.cli:main',
+    consoleScriptValidated: true, pythonExecutable: '/sdk/bin/python', consoleScript: '/sdk/bin/omnigent', consoleScriptSha256: 'a'.repeat(64) };
+  const entry = { available: true, path: '/sdk/bin/omnigent', python: '/sdk/bin/python' };
+  const run = value => async () => ({ code: 0, stdout: JSON.stringify(value) });
+  assert.deepEqual(await ensureMaintenance(entry, { stateDir: '/state', env: {}, run: run(valid) }),
+    { ok: true, state: 'verified', sourceSha256: LEGACY_AFTER, coreVersion: '0.16.0', consoleScriptValidated: true, legacy: true });
+  for (const change of [{ state: 'applied' }, { state: 'checked' }, { sourceSha256: MAINTENANCE_AFTER_SHA256 }, { sourceSha256: sha(beforeLegacy) },
+    { coreVersion: '0.17.0' }, { coreVersion: undefined }, { sdkImported: true }]) {
+    assert.deepEqual(await ensureMaintenance(entry, { stateDir: '/state', env: {}, run: run({ ...valid, ...change }) }),
+      { ok: false, code: 'MAINTENANCE_PRESERVATION_REQUIRED', reason: 'unexpected-guard-result' }, JSON.stringify(change));
+  }
+  assert.deepEqual(await ensureMaintenance(entry, { stateDir: '/state', env: {}, run: run({ ...valid, coreVersion: '0.23.0' }) }),
+    { ok: false, code: 'MAINTENANCE_PRESERVATION_REQUIRED', reason: 'unexpected-guard-result' }, 'the legacy hash does not pass for the current core');
+});
+test('a running guarded 0.16.0 host keeps its install: no reinstall, the old install still passes the guard', async t => {
+  const f = await fixture(t, { core: '0.16.0', source: afterLegacy });
+  const baseline = await sourceSnapshot(f.tool); const calls = [];
+  const result = await installDependencies(installOptions(f, { discover: async () => installed(f),
+    inUse: async () => ({ inUse: true, known: true }),
+    run: async (command, args, options) => { calls.push(command); assert.equal(command, f.python, 'only the guard may run'); return runCommand(command, args, options); } }));
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.deepEqual(result.upgrade, { state: 'pending', from: '0.16.0', to: '0.23.0', reason: 'in-use' });
+  assert.equal(result.maintenancePreservation.state, 'verified'); assert.equal(result.maintenancePreservation.legacy, true);
+  assert.deepEqual(calls, [f.python]); assert.deepEqual(await sourceSnapshot(f.tool), baseline);
+});
+test('an idle guarded 0.16.0 install is replaced by 0.23.0 and the new install is patched and verified', async t => {
+  const old = await fixture(t, { core: '0.16.0', source: afterLegacy }); let current = null; const calls = [];
+  const result = await installDependencies(installOptions(old, { discover: async () => installed(current ?? old),
+    run: async (command, args, options) => {
+      calls.push({ command, args });
+      if (command === '/synthetic/uv') {
+        // What `uv tool install --force omnigent==0.23.0` leaves behind: a new environment of the new version.
+        await writable(old.tool); await fs.rm(old.tool, { recursive: true, force: true });
+        current = await fixture(t, { directory: old.directory });
+        return { code: 0 };
+      }
+      return runCommand(command, args, options);
+    } }));
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.deepEqual(result.upgrade, { state: 'applied', from: '0.16.0', to: '0.23.0' });
+  assert.deepEqual(calls[0].args, ['tool', 'install', '--python', '3.12', '--force', 'omnigent==0.23.0']);
+  assert.equal(result.maintenancePreservation.state, 'applied'); assert.equal(result.maintenancePreservation.coreVersion, '0.23.0');
+  assert.deepEqual(await fs.readFile(current.target), after);
+});
+test('an idle unpatched 0.16.0 install is replaced too, and never patched in place', async t => {
+  const old = await fixture(t, { core: '0.16.0' }); let current = null; const written = [];
+  const result = await installDependencies(installOptions(old, { discover: async () => installed(current ?? old),
+    run: async (command, args, options) => {
+      if (command === '/synthetic/uv') {
+        written.push(await fs.readFile(old.target));
+        await writable(old.tool); await fs.rm(old.tool, { recursive: true, force: true });
+        current = await fixture(t, { directory: old.directory });
+        return { code: 0 };
+      }
+      return runCommand(command, args, options);
+    } }));
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.deepEqual(written, [beforeLegacy], 'nothing touched the old install before uv replaced it');
+  assert.equal(result.maintenancePreservation.state, 'applied');
 });

@@ -6,7 +6,9 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import subprocess
+import time
 import concurrent.futures
 from pathlib import Path
 import sys
@@ -1327,6 +1329,157 @@ class AdapterTests(unittest.TestCase):
             self.assert_code("HOST_PROCESS_MISMATCH", plugin.disconnect)
         self.assertEqual(self.auth.cleared, [])
         self.assertEqual(self.client.calls, [])
+
+    def real_time_plugin(self, **request):
+        # The fake clock would count the wait out before a real process could act on its signal.
+        return adapter.Plugin({"configHome": str(self.config_home), "workspace": str(self.home), **request},
+                              auth=self.auth, client_factory=lambda *args: self.client,
+                              sleeper=lambda seconds: time.sleep(0.02), clock=time.monotonic)
+
+    def test_stop_host_ends_only_the_proven_plugin_host_and_keeps_login_and_receipts(self):
+        plugin = self.real_time_plugin(allowManagedHost=True, omnigentBin=sys.executable, timeoutSeconds=30)
+        child = self.managed_process(plugin)
+        before = (self.config_home / "config.yaml").read_bytes()
+        receipt = (plugin.state_dir / "host-process.json").read_bytes()
+        result = plugin.stop_host()
+        self.assertEqual(result, {"stopped": True, "reason": "terminated"})
+        self.assertEqual(child.wait(timeout=5), -signal.SIGTERM)
+        self.assertEqual(self.auth.cleared, [], "stopping the host is not a sign-out")
+        self.assertEqual(self.client.calls, [])
+        self.assertEqual(before, (self.config_home / "config.yaml").read_bytes())
+        self.assertEqual(receipt, (plugin.state_dir / "host-process.json").read_bytes())
+
+    def test_stop_host_without_a_receipt_or_with_a_departed_host_does_nothing(self):
+        plugin = self.plugin(allowManagedHost=True, omnigentBin=sys.executable)
+        with patch.object(adapter.os, "kill", side_effect=AssertionError("nothing to signal")):
+            self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "no-managed-host"})
+            plugin.state_dir.mkdir(parents=True, exist_ok=True)
+            adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": 2 ** 22 + 12345, "server": "https://server.example"})
+            self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "not-running"})
+
+    def test_stop_host_never_signals_an_unproven_process_or_a_deployment_supervisor(self):
+        plugin = self.plugin(allowManagedHost=True, omnigentBin=sys.executable)
+        plugin.state_dir.mkdir(parents=True)
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": os.getpid(), "server": "https://server.example"})
+        with patch.object(adapter.os, "kill", side_effect=AssertionError("must not signal")):
+            self.assert_code("HOST_PROCESS_MISMATCH", plugin.stop_host)
+            with patch.object(plugin, "local_host", return_value={"id": "this-machine", "managerRunning": True}):
+                self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "kit-managed"})
+        child = self.managed_process(plugin, OMNIGENT_CONFIG_HOME=str(self.home / "other-installation"))
+        with patch.object(adapter.os, "kill", side_effect=AssertionError("another installation's host is not ours")):
+            self.assert_code("HOST_PROCESS_MISMATCH", plugin.stop_host)
+        self.assertIsNone(child.poll())
+
+    def test_stop_host_ignores_a_receipt_proven_stale_by_a_restart_without_signaling_the_new_owner_of_the_pid(self):
+        plugin = self.plugin(allowManagedHost=True, omnigentBin=sys.executable)
+        plugin.state_dir.mkdir(parents=True)
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {
+            "pid": os.getpid(), "server": "https://server.example",
+            "processStart": "1", "bootId": "00000000-0000-0000-0000-000000000000"})
+        with patch.object(adapter.os, "kill", side_effect=AssertionError("must not signal the unrelated process")):
+            self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "stale-record"})
+
+    def test_stop_host_reports_a_host_that_does_not_leave_and_never_escalates(self):
+        plugin = self.plugin(allowManagedHost=True, omnigentBin=sys.executable)
+        child = self.managed_process(plugin)
+        with patch.object(adapter.os, "kill") as kill:
+            self.assert_code("HOST_STOP_TIMEOUT", plugin.stop_host)
+        kill.assert_called_once_with(child.pid, signal.SIGTERM)
+        self.assertIsNone(child.poll())
+        self.assertGreaterEqual(self.clock.value, 60)
+
+    def test_stop_host_takes_the_launch_lock_so_it_cannot_race_a_host_start(self):
+        plugin = self.real_time_plugin(allowManagedHost=True, omnigentBin=sys.executable, timeoutSeconds=30)
+        self.managed_process(plugin)
+        with patch.object(adapter.fcntl, "flock", wraps=adapter.fcntl.flock) as flock:
+            plugin.stop_host()
+        self.assertEqual([call.args[1] for call in flock.call_args_list][:1], [adapter.fcntl.LOCK_EX])
+
+    def test_process_gone_counts_exited_and_zombie_processes_but_not_live_ones(self):
+        self.assertTrue(adapter.Plugin.process_gone(2 ** 22 + 54321))
+        self.assertFalse(adapter.Plugin.process_gone(os.getpid()))
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        self.addCleanup(child.wait)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            text = Path(f"/proc/{child.pid}/stat").read_text()
+            if text[text.rfind(")") + 2:].split()[0] == "Z":
+                break
+            time.sleep(0.02)
+        self.assertTrue(adapter.Plugin.process_gone(child.pid), "a dead process that is not yet reaped is gone")
+
+    def test_dispatch_allows_stop_host_and_still_rejects_other_actions(self):
+        with patch.object(adapter.Plugin, "stop_host", return_value={"stopped": False, "reason": "no-managed-host"}) as stop:
+            result = adapter.dispatch({"action": "stop_host", "configHome": str(self.config_home), "workspace": str(self.home)},
+                                      auth=self.auth, client_factory=lambda *args: self.client)
+        self.assertEqual(result, {"stopped": False, "reason": "no-managed-host"})
+        stop.assert_called_once()
+        self.assert_code("INVALID_ACTION", lambda: adapter.dispatch({"action": "stop"}))
+
+    def test_a_symlinked_data_dir_reaches_the_host_and_the_receipts_as_its_real_directory(self):
+        real = self.home / "real-data"
+        real.mkdir()
+        link = self.home / "linked-data"
+        link.symlink_to(real)
+        plugin = adapter.Plugin({"configHome": str(self.config_home), "dataDir": str(link), "workspace": str(self.home)},
+                                auth=self.auth, client_factory=lambda *args: self.client)
+        self.assertEqual(plugin.data_dir, real.resolve())
+        self.assertEqual(plugin.state_dir, real.resolve() / "pi-web-plugin")
+        self.assertEqual(os.environ["OMNIGENT_DATA_DIR"], str(real.resolve()), "the host inherits the real path")
+        # The same answer when the directory arrives through the environment instead of the request.
+        with patch.dict(os.environ, {"OMNIGENT_DATA_DIR": str(link)}):
+            other = adapter.Plugin({"configHome": str(self.config_home), "workspace": str(self.home)}, auth=self.auth,
+                                   client_factory=lambda *args: self.client)
+        self.assertEqual(other.data_dir, real.resolve())
+
+    def test_a_data_dir_that_cannot_work_is_reported_instead_of_started_on(self):
+        dangling = self.home / "dangling"
+        dangling.symlink_to(self.home / "nowhere")
+        a_file = self.home / "a-file"
+        a_file.write_text("x")
+        through_file = self.home / "file-link"
+        through_file.symlink_to(a_file)
+        for name, path in (("dangling link", dangling), ("regular file", a_file), ("link to a file", through_file)):
+            with self.subTest(name):
+                self.assert_code("DATA_DIR_UNSAFE", lambda: adapter.Plugin(
+                    {"configHome": str(self.config_home), "dataDir": str(path), "workspace": str(self.home)},
+                    auth=self.auth, client_factory=lambda *args: self.client))
+        missing = self.home / "not-yet-created"
+        plugin = adapter.Plugin({"configHome": str(self.config_home), "dataDir": str(missing), "workspace": str(self.home)},
+                                auth=self.auth, client_factory=lambda *args: self.client)
+        self.assertEqual(plugin.data_dir, missing, "a directory Omnigent has not created yet is left to Omnigent")
+        self.assert_code("INVALID_PATH", lambda: adapter.Plugin(
+            {"configHome": str(self.config_home), "dataDir": "relative/dir", "workspace": str(self.home)}))
+
+    def test_a_host_started_under_the_link_spelling_of_the_data_dir_is_still_this_installations_host(self):
+        real = self.home / "real-data"
+        real.mkdir()
+        link = self.home / "linked-data"
+        link.symlink_to(real)
+        plugin = adapter.Plugin({"configHome": str(self.config_home), "dataDir": str(real), "workspace": str(self.home),
+                                 "allowManagedHost": True, "omnigentBin": sys.executable},
+                                auth=self.auth, client_factory=lambda *args: self.client)
+        child = self.managed_process(plugin, OMNIGENT_DATA_DIR=str(link))
+        self.assertEqual(plugin.managed_host_pid("https://server.example"), child.pid)
+        other = self.home / "other-data"
+        other.mkdir()
+        elsewhere = self.managed_process(plugin, OMNIGENT_DATA_DIR=str(other))
+        self.assert_code("HOST_PROCESS_MISMATCH", lambda: plugin.managed_host_pid("https://server.example"))
+        self.assertIsNone(elsewhere.poll())
+
+    def test_same_directory_compares_spellings_of_one_directory_and_nothing_else(self):
+        real = self.home / "real-data"
+        real.mkdir()
+        link = self.home / "linked-data"
+        link.symlink_to(real)
+        same = adapter.Plugin.same_directory
+        self.assertTrue(same(str(real), real))
+        self.assertTrue(same(str(link), real))
+        self.assertTrue(same(str(real), link))
+        self.assertFalse(same(str(self.home), real))
+        for value in (None, "", 7, ["x"], b"x"):
+            self.assertFalse(same(value, real), repr(value))
+        self.assertFalse(same("\0bad", real))
 
     def test_json_boundary_sanitizes_exception_and_uses_uppercase_codes(self):
         stdout = io.StringIO()

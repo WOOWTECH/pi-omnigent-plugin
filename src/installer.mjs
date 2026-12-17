@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { probeTimeoutMs } from './common.mjs';
 import { ensureMaintenance, MAINTENANCE_REASON } from './maintenance.mjs';
+import { isManaged, lowDisk, managedToolDir, omnigentDrift, toolInUse } from './upgrade.mjs';
 
 // Pinned releases are changed deliberately, never resolved through "latest" at runtime.
 export const DEPENDENCY_VERSIONS = Object.freeze({
@@ -16,6 +17,10 @@ const VERSION_ENV = Object.freeze({
   omnigent: 'PI_OMNIGENT_VERSION',
   uv: 'PI_OMNIGENT_UV_VERSION',
 });
+/** The Omnigent version this plugin installs: the pin, or PI_OMNIGENT_VERSION when it is set. */
+export function wantedOmnigentVersion(env = process.env) {
+  return env?.[VERSION_ENV.omnigent] || DEPENDENCY_VERSIONS.omnigent;
+}
 const SIMPLE_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
 const VERSION = /(?:^|[^0-9])(\d+\.\d+(?:\.\d+)?[a-z]?)(?=$|[^0-9])/i;
 const ENGINE_NAMES = ['claude', 'codex', 'pi'];
@@ -186,12 +191,6 @@ function versionAtLeast(actual, minimum) {
   return true;
 }
 
-function isManaged(entry, stateDir) {
-  if (!entry?.path) return false;
-  const relative = path.relative(stateDir, path.resolve(entry.path));
-  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
 function blankDiscovery() {
   return Object.fromEntries(DISCOVERY_NAMES.map(name => [name, { available: false, path: null }]));
 }
@@ -210,7 +209,7 @@ export function maintenanceIssue(reason) {
   return `${base} Use the reviewed SDK source and retry.`;
 }
 
-export async function installDependencies({ update = false, env = process.env, home, stateDir, run = runCommand, discover: find = discover, platform = process.platform, arch = process.arch, onProgress, fresh = false, maintenance = ensureMaintenance } = {}) {
+export async function installDependencies({ update = false, env = process.env, home, stateDir, run = runCommand, discover: find = discover, platform = process.platform, arch = process.arch, onProgress, fresh = false, maintenance = ensureMaintenance, inUse = toolInUse, diskLow = lowDisk } = {}) {
   env = environment(env);
   home = path.resolve(home || env.HOME || homedir());
   stateDir = path.resolve(stateDir || env.PI_OMNIGENT_STATE_DIR || defaultStateDir(env, home));
@@ -223,12 +222,14 @@ export async function installDependencies({ update = false, env = process.env, h
   let changed = false;
   let discovery = blankDiscovery();
   let maintenancePreservation = { ok: false, state: 'not-checked' };
+  // Set when a managed Omnigent of another version than the pin was found: applied, or pending.
+  let upgrade = null;
   const report = (dependency, action, status) => {
     const step = { dependency, action, status };
     steps.push(step);
     if (onProgress) onProgress(step);
   };
-  const result = () => ({ ...discovery, ok: issues.length === 0, changed, issues, warnings, installed, installedEngines: ENGINE_NAMES.filter(name => discovery[name]?.available), steps, maintenancePreservation });
+  const result = () => ({ ...discovery, ok: issues.length === 0, changed, issues, warnings, installed, installedEngines: ENGINE_NAMES.filter(name => discovery[name]?.available), steps, maintenancePreservation, ...(upgrade ? { upgrade } : {}) });
   if (!['linux', 'darwin'].includes(platform) || !['x64', 'arm64'].includes(arch)) {
     issues.push(`This plugin requires Linux or macOS on x64 or arm64 (received ${platform}/${arch}).`);
     return result();
@@ -241,7 +242,29 @@ export async function installDependencies({ update = false, env = process.env, h
   if (issues.length) return result();
   discovery = { ...blankDiscovery(), ...await find(env, { fresh }) };
   const needs = name => !discovery[name]?.available || (update && isManaged(discovery[name], stateDir));
-  const needsOmnigent = needs('omnigent');
+  let needsOmnigent = needs('omnigent');
+  // The plugin's own Omnigent that is not the pinned version is replaced (uv --force, copy mode) so
+  // that hosts run the version the server runs. It is replaced only when nothing runs from it: a
+  // running host keeps serving the old files and the upgrade stays pending (OMNIGENT_UPGRADE_PENDING)
+  // until `pi-omnigent repair --update`, which stops the plugin's host first. An explicit update
+  // follows the same rule, and a refusal there is an issue, because the person asked for the change.
+  // A newer managed Omnigent than the pin is never replaced without that explicit update.
+  const drift = omnigentDrift(discovery.omnigent, stateDir, versions.omnigent);
+  if (discovery.omnigent?.available && isManaged(discovery.omnigent, stateDir) && (update || drift)) {
+    const blocked = drift?.newer && !update ? 'newer-installed'
+      : diskLow(stateDir) ? 'low-disk'
+      : (await inUse(managedToolDir(stateDir), { run })).inUse ? 'in-use' : null;
+    if (blocked) {
+      needsOmnigent = false;
+      upgrade = { state: 'pending', from: String(discovery.omnigent.version ?? ''), to: versions.omnigent, reason: blocked };
+      report('omnigent', 'update', 'blocked');
+      if (update) issues.push(blocked === 'in-use'
+        ? `Omnigent ${upgrade.from} was not replaced because a process still runs from it (OMNIGENT_UPGRADE_PENDING). Stop the Omnigent host and any omnigent command, then retry.`
+        : `Omnigent ${upgrade.from} was not replaced because the disk has less than 1 GiB free (OMNIGENT_UPGRADE_PENDING). Free some space, then retry.`);
+    } else {
+      needsOmnigent = true;
+    }
+  }
   if (needsOmnigent) {
     try {
       await mkdir(stateDir, { recursive: true, mode: 0o700 });
@@ -329,6 +352,9 @@ export async function installDependencies({ update = false, env = process.env, h
         }
       }
     }
+  }
+  if (drift && upgrade === null && installed.includes('omnigent')) {
+    upgrade = { state: 'applied', from: drift.from, to: String(discovery.omnigent?.version ?? drift.to) };
   }
   // Strict preservation runs after any native convenience install hooks and
   // on existing image/global installs too. Unknown source is never ready.

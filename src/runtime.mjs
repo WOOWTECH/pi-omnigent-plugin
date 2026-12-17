@@ -2,7 +2,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { locations, readJSON, saveJSON, normalizeServer, locked, runJSON } from './common.mjs';
-import { discover, installDependencies, runCommand, runtimeEnv } from './installer.mjs';
+import { discover, installDependencies, runCommand, runtimeEnv, wantedOmnigentVersion } from './installer.mjs';
+import { isManaged, lowDisk, pendingUpgrade } from './upgrade.mjs';
 import { DEFAULT_PACKAGE_NAME, ownPackageName } from './locate.mjs';
 import { describeIssue } from './issues.mjs';
 
@@ -30,7 +31,7 @@ async function context(options = {}) {
   const loc = { ...locations(options.env || process.env), ...(options.loc || {}) };
   const env = hostEnvironment(loc, options.env || process.env);
   env.PATH = [path.join(loc.stateDir, 'bin'), path.join(loc.stateDir, 'node', 'node_modules', '.bin'), env.PATH].filter(Boolean).join(path.delimiter);
-  const dependencies = options.dependencies || await discover(env, { fresh: options.freshDependencies === true });
+  const dependencies = options.dependencies || await (options.discover || discover)(env, { fresh: options.freshDependencies === true });
   const execute = options.callAdapter || (async input => {
     const python = dependencies.omnigent?.python;
     if (!python) return { ok: false, error: { code: 'DEPENDENCIES_MISSING', message: 'Omnigent Python 尚未安裝；請執行設定／修復。' } };
@@ -75,8 +76,13 @@ export async function status(options = {}) {
       && (!verification[engine].cliVersion || verification[engine].cliVersion === dependencies[engine]?.version));
   const phase = state.enabled === false ? 'disabled' : ['installing', 'connecting', 'verifying', 'disconnecting', 'error', 'needs-login'].includes(state.phase)
     ? state.phase : ready ? 'ready' : state.phase === 'ready' ? 'needs-verification' : state.phase;
+  // A managed Omnigent that is not the pinned version. Only a notice: the old one keeps serving, and
+  // `pi-omnigent repair --update` replaces it (see upgrade.mjs).
+  const due = pendingUpgrade(dependencies, loc.stateDir, wantedOmnigentVersion(ctx.env));
   return { phase,
     enabled: state.enabled !== false, loginConfirmed: state.loginConfirmed === true, server, host,
+    ...(dependencies.omnigent?.version ? { omnigentVersion: String(dependencies.omnigent.version) } : {}),
+    ...(due ? { upgrade: { ...describeIssue({ code: due.code }), from: due.from, to: due.to } } : {}),
     installedEngines: installed,
     engines: Object.fromEntries(ENGINES.map(engine => [engine, { ...dependencies[engine], ...(data.engines?.[engine] || {}) }])),
     verification, ...(response.ok ? {} : { error: describeIssue(response.error) ?? response.error }), ...(state.issue ? { issue: describeIssue(state.issue) } : {}) };
@@ -293,6 +299,21 @@ export async function verify(options = {}) {
   const ctx = await context({ ...options, freshDependencies: true });
   return operation(ctx, () => verifyInternal(ctx, options));
 }
+// Stop the host this plugin started, before its Omnigent is replaced. Returns a failed result to give
+// back, or null to go on. Nothing is stopped when the disk could not take the new copy.
+async function prepareReplacement(ctx, loc, diskLow = lowDisk) {
+  const entry = ctx.dependencies.omnigent;
+  if (!entry?.available || !isManaged(entry, loc.stateDir)) return null;
+  const fail = error => {
+    writeState(loc, { phase: 'error', issue: error });
+    return { ok: false, ...stateOf(loc) };
+  };
+  if (diskLow(loc.stateDir)) {
+    return fail({ code: 'OMNIGENT_UPGRADE_PENDING', message: '磁碟可用空間不足 1 GiB，尚未停止主機也未更換 Omnigent；請先釋出空間。' });
+  }
+  const stopped = await ctx.call('stop_host', {});
+  return stopped.ok ? null : fail(stopped.error);
+}
 export async function initialize(options = {}) {
   const initial = await context(options); const { loc, env } = initial;
   return operation(initial, async () => {
@@ -307,9 +328,18 @@ export async function initialize(options = {}) {
       ...(requireFresh ? { loginConfirmed: false } : {}) });
     if (requireFresh) saveJSON(path.join(loc.stateDir, 'verification.json'), {});
     const install = options.install || installDependencies;
+    // `repair --update` is the consent to replace the Omnigent a host may be running from, so the
+    // plugin's own host is stopped first (login and registration stay) and started again below.
+    if (options.update === true && !options.dependencies) {
+      const refused = await prepareReplacement(initial, loc, options.diskLow);
+      if (refused) return refused;
+    }
     const dependencies = options.dependencies || await install({ env, home: loc.home, stateDir: loc.stateDir, update: options.update === true, fresh: true });
     if (dependencies.ok === false || !dependencies.omnigent?.available) {
-      writeState(loc, { phase: 'error', issue: { code: 'DEPENDENCIES_MISSING', message: '依賴安裝未完成。', details: dependencies.issues || [] } });
+      const pending = dependencies.upgrade?.state === 'pending';
+      writeState(loc, { phase: 'error', issue: pending
+        ? { code: 'OMNIGENT_UPGRADE_PENDING', message: 'Omnigent 尚未更換：仍有程序從目前的安裝執行。', details: dependencies.issues || [] }
+        : { code: 'DEPENDENCIES_MISSING', message: '依賴安裝未完成。', details: dependencies.issues || [] } });
       return { ok: false, ...stateOf(loc), dependencies };
     }
     const ctx = await context({ ...options, dependencies });
@@ -375,7 +405,8 @@ export async function prepare(options = {}) {
     }
     const current = stateOf(loc);
     writeState(loc, { phase: current.loginConfirmed === true ? 'needs-verification' : 'needs-login', issue: null });
-    return { ok: true, phase: stateOf(loc).phase, dependencies: { changed: dependencies.changed, installed: dependencies.installed || [], warnings: dependencies.warnings || [] } };
+    return { ok: true, phase: stateOf(loc).phase, dependencies: { changed: dependencies.changed, installed: dependencies.installed || [], warnings: dependencies.warnings || [],
+      ...(dependencies.upgrade ? { upgrade: dependencies.upgrade } : {}) } };
   });
 }
 export async function setEnabled(value, options = {}) {

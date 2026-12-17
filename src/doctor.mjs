@@ -1,4 +1,4 @@
-import { locations } from './common.mjs';
+import { locations, inspectDataDir, configuredDataDir } from './common.mjs';
 import { packageLifecycle, inspectLaunchChain, repointRealWeb } from './web.mjs';
 import { status } from './runtime.mjs';
 
@@ -9,7 +9,9 @@ const REGISTRATION = { 'native-plugin-disabled': 'PACKAGE_DISABLED', 'package-re
 // Only means an installed engine has no recorded real reply yet.
 const SOFT_ISSUES = new Set(['INCOMPLETE_CHAT_VERIFICATION']);
 const HINTS = { REAL_WEB_STALE: 'run pi-omnigent doctor --fix', LOGIN_REQUIRED: 'sign in from Settings → Omnigent',
-  LAUNCHER_NOT_INSTALLED: 'run pi-omnigent install-host', VERIFICATION_INCOMPLETE: 'verify each engine from Settings → Omnigent' };
+  LAUNCHER_NOT_INSTALLED: 'run pi-omnigent install-host', VERIFICATION_INCOMPLETE: 'verify each engine from Settings → Omnigent',
+  OMNIGENT_UPGRADE_PENDING: 'run pi-omnigent repair --update when running conversations may end',
+  DATA_DIR_UNSAFE: 'point OMNIGENT_DATA_DIR at a real directory you own, then run pi-omnigent repair' };
 // Package sources are paths or git/npm specs; never echo URL credentials.
 const redact = source => typeof source === 'string' ? source.replace(/\/\/[^/@\s]*@/, '//***@') : null;
 
@@ -38,6 +40,23 @@ function hostCheck(current) {
   if (details.connected) return check('ok', null, details);
   if (details.state === 'needs-reset-id') return check('fail', 'NEEDS_RESET_ID', details);
   return current.loginConfirmed === true ? check('fail', 'HOST_OFFLINE', details) : check('skip', null, { ...details, reason: 'login-required' });
+}
+
+// The Omnigent this plugin manages is not the version it expects: only a notice. The old one keeps
+// serving until `pi-omnigent repair --update` (status.upgrade; see upgrade.mjs).
+function omnigentCheck(current) {
+  if (!current) return check('skip', null, { reason: 'status-unavailable' });
+  const details = { version: current.omnigentVersion || null };
+  return current.upgrade ? check('warn', 'OMNIGENT_UPGRADE_PENDING', { ...details, wanted: current.upgrade.to }) : check('ok', null, details);
+}
+
+// OMNIGENT_DATA_DIR as the host receives it. Omnigent refuses a symlinked, foreign or non-directory
+// data directory for its native bridges; a link is handed to the host as its target (see
+// inspectDataDir), so `linked` is information, and only a directory that cannot work fails.
+function dataDirCheck(inspected) {
+  const details = { path: inspected.path, configured: inspected.configured, linked: inspected.linked === true };
+  return inspected.state === 'unsafe' ? check('fail', 'DATA_DIR_UNSAFE', { ...details, reason: inspected.reason })
+    : check('ok', null, { ...details, exists: inspected.state === 'ok' });
 }
 
 function loginCheck(current) {
@@ -85,6 +104,7 @@ export async function doctor(options = {}) {
   // doctor writes nothing, so it never starts the Settings page's early catalog read.
   try { current = await status({ ...scope, prefetchCatalog: false }); } catch (error) { failure = isCode(error?.code) ? error.code : 'STATUS_UNAVAILABLE'; }
   const checks = { registration: registrationCheck(lifecycle), realWeb: realWebCheck(chain), host: hostCheck(current),
+    omnigent: omnigentCheck(current), dataDir: dataDirCheck(inspectDataDir(configuredDataDir(env))),
     login: loginCheck(current), issue: issueCheck(current, failure) };
   const problems = Object.values(checks).filter(item => item.status === 'warn' || item.status === 'fail');
   return { schemaVersion: 1, checkedAt: new Date().toISOString(), mode: options.fix === true ? 'fix' : 'read-only',
@@ -101,6 +121,8 @@ function summary(name, item) {
       : `${item.recorded || 'none'} ${missing ? missing.problem : 'unusable'}; ${item.realWeb ? `fallback ${item.realWeb} (${item.source})` : 'no runnable pi-web'}`;
   }
   if (name === 'host') return [item.id, item.connected ? 'online' : 'offline', item.state, item.manager && `manager ${item.manager}`].filter(Boolean).join(' ');
+  if (name === 'omnigent') return [item.version, item.wanted && `-> ${item.wanted}`].filter(Boolean).join(' ');
+  if (name === 'dataDir') return [item.path, item.linked && `(link ${item.configured})`, item.reason].filter(Boolean).join(' ');
   if (name === 'login') return [item.phase, item.server].filter(Boolean).join(' ');
   return [item.state, item.adapter].filter(Boolean).join(' ');
 }

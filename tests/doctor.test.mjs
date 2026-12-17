@@ -212,6 +212,59 @@ test('a logged-in host that is offline fails; missing chat receipts only warn', 
   assert.equal(report.ok, false);
 });
 
+async function healthyLauncher(f) {
+  const healthy = executable(path.join(f.home, 'image/bin/pi-web'));
+  await installHost({ loc: f.loc, env: f.env, realWeb: healthy });
+}
+
+test('doctor shows the installed Omnigent version and the data directory as ok when they are fine', async t => {
+  const f = fixture(t); signedIn(f); await healthyLauncher(f);
+  f.options.dependencies.omnigent = { ...f.options.dependencies.omnigent, version: '0.23.0', path: path.join(f.loc.stateDir, 'bin', 'omnigent') };
+  const real = path.join(f.home, 'real-data');
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, path.join(f.home, 'linked-data'));
+  const report = await doctor({ ...f.options, env: { ...f.env, OMNIGENT_DATA_DIR: path.join(f.home, 'linked-data') } });
+  assert.equal(report.checks.omnigent.status, 'ok');
+  assert.equal(report.checks.omnigent.version, '0.23.0');
+  assert.equal(report.checks.dataDir.status, 'ok');
+  assert.equal(report.checks.dataDir.linked, true, 'a link is information: the host is given its target');
+  assert.equal(report.checks.dataDir.path, fs.realpathSync(real));
+  assert.equal(report.checks.dataDir.configured, path.join(f.home, 'linked-data'));
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.issues, []);
+});
+
+test('doctor warns, without failing, about a managed Omnigent that is not the pinned version', async t => {
+  const f = fixture(t); signedIn(f); await healthyLauncher(f);
+  f.options.dependencies.omnigent = { ...f.options.dependencies.omnigent, version: '0.16.0', path: path.join(f.loc.stateDir, 'bin', 'omnigent') };
+  const report = await doctor(f.options);
+  assert.equal(report.checks.omnigent.status, 'warn');
+  assert.equal(report.checks.omnigent.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.equal(report.checks.omnigent.version, '0.16.0');
+  assert.equal(report.checks.omnigent.wanted, '0.23.0');
+  assert.equal(report.ok, true, 'the old Omnigent keeps serving, so this is not a failure');
+  assert.deepEqual(report.issues, ['OMNIGENT_UPGRADE_PENDING']);
+  const text = formatDoctor(report);
+  assert.match(text, /warn\s+omnigent\s+OMNIGENT_UPGRADE_PENDING 0\.16\.0 -> 0\.23\.0/);
+  assert.match(text, /pi-omnigent repair --update/);
+  assert.match(text, /^result: ok, warnings OMNIGENT_UPGRADE_PENDING$/m);
+});
+
+test('doctor fails a data directory that Omnigent would refuse, and reports why', async t => {
+  const f = fixture(t); signedIn(f);
+  fs.symlinkSync(path.join(f.home, 'nowhere'), path.join(f.home, 'dangling'));
+  fs.writeFileSync(path.join(f.home, 'a-file'), 'x');
+  for (const [name, target, reason] of [['dangling link', 'dangling', 'dangling-link'], ['a file', 'a-file', 'not-directory']]) {
+    const report = await doctor({ ...f.options, env: { ...f.env, OMNIGENT_DATA_DIR: path.join(f.home, target) } });
+    assert.equal(report.checks.dataDir.status, 'fail', name);
+    assert.equal(report.checks.dataDir.code, 'DATA_DIR_UNSAFE', name);
+    assert.equal(report.checks.dataDir.reason, reason, name);
+    assert.equal(report.ok, false, name);
+    assert.ok(report.issues.includes('DATA_DIR_UNSAFE'), name);
+    assert.match(formatDoctor(report), /fail\s+dataDir\s+DATA_DIR_UNSAFE.*point OMNIGENT_DATA_DIR at a real directory/, name);
+  }
+});
+
 test('doctor text output lists every check and the result', async t => {
   const f = fixture(t); signedIn(f);
   const { env } = await staleLaunchChain(f);

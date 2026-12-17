@@ -28,6 +28,8 @@ import time
 HERE = Path(__file__).resolve().parent
 BUNDLE = HERE / "native-maintenance"
 TARGET = "omnigent/native/native_bridge_common.py"
+# The core this plugin installs and may patch (the reviewed bundle in native-maintenance/).
+CURRENT = "0.23.0"
 BEFORE = "d287e48384e7e11eccdbd3571eaa5f89fb3d2ab43493478c2d86522f1d3d1b0a"
 AFTER = "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d"
 PINS = {
@@ -36,6 +38,22 @@ PINS = {
     "overlay/" + TARGET: AFTER,
     "console-entry.body.py": "f2356b7e212bcff63f614285750e50422de13a325ca1491e712637c998325f5b",
 }
+# The previously audited core, accepted ONLY as an install that already carries the reviewed
+# overlay (a managed 0.16.0 whose host is still running while this plugin version replaces the
+# one before it). Nothing is ever applied to it and this plugin never installs it: the carried
+# lock and overlay are the byte-exact record of what was accepted, so the check can compare the
+# installed file with reviewed bytes instead of with a bare hash. Its console entry is the same
+# exact uv body as the current core's (console-entry.body.py).
+LEGACY = {
+    "0.16.0": {
+        "dir": BUNDLE / "legacy" / "0.16.0",
+        "before": "2a80d492f6f844a8da0e7dbb3e8aaec396a2bbd525f6d042ddc3cf2eed6bccc6", "before_bytes": 8754,
+        "after": "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962", "after_bytes": 13872,
+        "pins": {"source-lock.json": "3a3a30222dec807e18f785f34b1fc4201251d4ba43e005c7c8e510edb62133ab",
+                 "overlay/" + TARGET: "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"},
+    },
+}
+AUDITED = (CURRENT, *LEGACY)
 
 
 class PreservationRequired(RuntimeError):
@@ -100,8 +118,41 @@ def reviewed_applicator():
     # Execute only the exact reviewed stdlib applicator, never the SDK payload.
     exec(compile(sources["apply_maintenance_patch.py"], module.__file__, "exec"), module.__dict__)
     lock = json.loads(sources["source-lock.json"])
-    require(lock["capturedCoreVersion"] == "0.23.0", "unsupported-core-version-lock")
+    require(lock["capturedCoreVersion"] == CURRENT, "unsupported-core-version-lock")
     return module, lock
+
+
+def legacy_proof(core, purelib, binary, target, budget, identity):
+    """Verify, never apply: an already guarded previously audited core stays acceptable.
+
+    The installed bytes must equal the carried reviewed overlay, whose lock and bytes are
+    pinned here. An unpatched or unknown file is refused; this plugin installs CURRENT and
+    does not own a patch for the older core.
+    """
+    entry = LEGACY[core]
+    carried = {}
+    for relative, expected in entry["pins"].items():
+        raw = read_plain(entry["dir"] / relative)
+        require(hashlib.sha256(raw).hexdigest() == expected, "packaged-review-pin-mismatch")
+        carried[relative] = raw
+    lock = json.loads(carried["source-lock.json"])
+    spec = lock["files"][0] if len(lock.get("files", ())) == 1 else {}
+    require(lock.get("capturedCoreVersion") == core and spec.get("target") == TARGET
+            and spec.get("beforeSha256") == entry["before"] and spec.get("afterSha256") == entry["after"]
+            and spec.get("beforeBytes") == entry["before_bytes"] and spec.get("afterBytes") == entry["after_bytes"],
+            "unsupported-core-version-lock")
+    raw = read_plain(target)
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest == entry["before"]:
+        raise PreservationRequired("legacy-core-not-guarded")
+    require(digest == entry["after"], "unknown-installed-source")
+    require(len(raw) == entry["after_bytes"] and raw == carried["overlay/" + TARGET],
+            "installed-after-verification-failed")
+    check_bytecode(target, raw)
+    require(validate_sdk_identity(purelib, binary, core, budget) == identity, "sdk-identity-changed-during-guard")
+    return {**identity, "schema": "plugin-native-maintenance-preservation/v2", "ok": True,
+            "state": "verified", "sourceSha256": entry["after"], "purelib": str(purelib),
+            "sdkImported": False, "legacy": True}
 
 
 def check_bytecode(target, source):
@@ -140,6 +191,10 @@ class IdentityBudget:
 def distribution_identity(purelib, version, budget):
     # Inspect only this interpreter's purelib, without importlib.metadata's
     # sys.path search, arbitrary distribution selection or any SDK import.
+    # `version` is one audited core version or several; exactly one core
+    # distribution of one of them must be present. Returns its directory, its
+    # METADATA bytes and the version found.
+    allowed = (version,) if isinstance(version, str) else tuple(version)
     fd = os.open(purelib, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     candidates = []
     try:
@@ -166,10 +221,11 @@ def distribution_identity(purelib, version, budget):
                         "invalid-distribution-identity")
                 if str(names[0]).strip().lower().replace("_", "-") != "omnigent":
                     continue
-                require(is_dist and item.name == "omnigent-" + version + ".dist-info"
-                        and str(names[0]) == "omnigent" and str(versions[0]) == version,
+                found = str(versions[0])
+                require(is_dist and item.name == "omnigent-" + found + ".dist-info"
+                        and str(names[0]) == "omnigent" and found in allowed,
                         "wrong-core-distribution-version-or-path")
-                candidates.append((directory, raw))
+                candidates.append((directory, raw, found))
                 require(len(candidates) == 1, "ambiguous-core-distribution")
     finally:
         os.close(fd)
@@ -183,6 +239,8 @@ def record_digest(raw):
 
 
 def validate_sdk_identity(purelib, binary, version, budget):
+    """Bind the selected interpreter, console script and core distribution; `version` is one
+    audited core version or several, and the one found decides which RECORD row is expected."""
     scripts = Path(sysconfig.get_path("scripts"))
     prefix = Path(sys.prefix)
     require(scripts.is_absolute() and purelib.is_relative_to(prefix)
@@ -192,7 +250,7 @@ def validate_sdk_identity(purelib, binary, version, budget):
     for directory in (purelib, scripts):
         for ancestor in (directory, *directory.parents):
             require(stat.S_ISDIR(ancestor.lstat().st_mode), "unsafe-sdk-root")
-    distribution, metadata = distribution_identity(purelib, version, budget)
+    distribution, metadata, core = distribution_identity(purelib, version, budget)
     entry_metadata = read_plain(distribution / "entry_points.txt", 16 * 1024, budget)
     config = configparser.ConfigParser(interpolation=None, strict=True)
     config.read_string(entry_metadata.decode("utf-8"))
@@ -223,9 +281,10 @@ def validate_sdk_identity(purelib, binary, version, budget):
     }
     for name, raw in required.items():
         require(rows.get(name) == [record_digest(raw), str(len(raw))], "record-owner-or-bytes-mismatch")
-    before_digest = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(BEFORE)).decode().rstrip("=")
-    require(rows.get(TARGET) == [before_digest, "10042"], "record-common-source-not-captured-core")
-    return {"distribution": "omnigent", "coreVersion": version,
+    before, before_bytes = (BEFORE, 10042) if core == CURRENT else (LEGACY[core]["before"], LEGACY[core]["before_bytes"])
+    before_digest = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(before)).decode().rstrip("=")
+    require(rows.get(TARGET) == [before_digest, str(before_bytes)], "record-common-source-not-captured-core")
+    return {"distribution": "omnigent", "coreVersion": core,
             "distributionRoot": str(distribution), "pythonExecutable": sys.executable,
             "consoleScript": str(binary), "consoleScriptSha256": hashlib.sha256(script).hexdigest(),
             "consoleEntryPoint": "omnigent.cli:main", "consoleScriptValidated": True,
@@ -247,8 +306,10 @@ def enforce(omnigent_bin: Path, state_dir: Path):
     purelib = Path(sysconfig.get_path("purelib"))
     require(purelib.is_absolute() and ".." not in purelib.parts, "purelib-unavailable")
     budget = IdentityBudget()
-    identity = validate_sdk_identity(purelib, binary, lock["capturedCoreVersion"], budget)
+    identity = validate_sdk_identity(purelib, binary, AUDITED, budget)
     target = purelib / TARGET
+    if identity["coreVersion"] != CURRENT:
+        return legacy_proof(identity["coreVersion"], purelib, binary, target, budget, identity)
     current = hashlib.sha256(read_plain(target)).hexdigest()
     require(current in (BEFORE, AFTER), "unknown-installed-source")
     state = "verified"
@@ -271,7 +332,7 @@ def enforce(omnigent_bin: Path, state_dir: Path):
     require(hashlib.sha256(raw).hexdigest() == AFTER and len(raw) == 15233,
             "installed-after-verification-failed")
     check_bytecode(target, raw)
-    require(validate_sdk_identity(purelib, binary, lock["capturedCoreVersion"], budget) == identity,
+    require(validate_sdk_identity(purelib, binary, CURRENT, budget) == identity,
             "sdk-identity-changed-during-guard")
     return {**identity, "schema": "plugin-native-maintenance-preservation/v2", "ok": True,
             "state": state, "sourceSha256": AFTER, "purelib": str(purelib),

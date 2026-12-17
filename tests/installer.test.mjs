@@ -23,8 +23,10 @@ async function isolated(t) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
+// Nothing runs from the managed Omnigent and the disk has room, whatever this machine is doing.
+const idle = { inUse: async () => ({ inUse: false, known: true }), diskLow: () => false };
 function options(directory, overrides = {}) {
-  return { maintenance: async () => ({ ok: true, state: 'verified' }), stateDir: directory, home: path.join(directory, 'home'), env: { PATH: '/image/bin', SAFE: 'preserved' }, platform: 'linux', arch: 'x64', ...overrides };
+  return { ...idle, maintenance: async () => ({ ok: true, state: 'verified' }), stateDir: directory, home: path.join(directory, 'home'), env: { PATH: '/image/bin', SAFE: 'preserved' }, platform: 'linux', arch: 'x64', ...overrides };
 }
 
 test('coalesces version probes, expires them, and detects replaced or removed binaries immediately', async t => {
@@ -605,3 +607,146 @@ for (const update of [false, true]) {
     });
   }
 }
+
+// ---- version drift of the managed Omnigent (A.3) ---------------------------------------------
+
+function drifting(directory, version) {
+  const snapshot = complete();
+  snapshot.omnigent = { ...available('omnigent', version, path.join(directory, 'bin')), python: path.join(directory, 'uv/tools/omnigent/bin/python') };
+  return snapshot;
+}
+
+test('a managed Omnigent of an older version is replaced when nothing runs from it', async t => {
+  const directory = await isolated(t), snapshot = drifting(directory, '0.16.0'), calls = [], checked = [];
+  const result = await installDependencies(options(directory, {
+    discover: async () => structuredClone(snapshot),
+    maintenance: async omnigent => { checked.push(omnigent.version); return { ok: true, state: 'applied' }; },
+    run: async (command, args, settings) => {
+      calls.push({ command, args, env: settings.env });
+      snapshot.omnigent.version = '0.23.0';
+      return { code: 0 };
+    },
+  }));
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, ['tool', 'install', '--python', '3.12', '--force', 'omnigent==0.23.0']);
+  assert.equal(calls[0].env.UV_LINK_MODE, 'copy', 'hard links to the cache would fail the preservation check');
+  assert.deepEqual(result.installed, ['omnigent']);
+  assert.deepEqual(result.upgrade, { state: 'applied', from: '0.16.0', to: '0.23.0' });
+  assert.deepEqual(checked, ['0.23.0'], 'the guard runs on the replacement');
+});
+
+test('a managed Omnigent that something still runs from is left alone and the upgrade stays pending', async t => {
+  const directory = await isolated(t), snapshot = drifting(directory, '0.16.0'), checked = [], scanned = [];
+  const result = await installDependencies(options(directory, {
+    discover: async () => structuredClone(snapshot),
+    inUse: async (toolDir) => { scanned.push(toolDir); return { inUse: true, known: true }; },
+    maintenance: async omnigent => { checked.push(omnigent.version); return { ok: true, state: 'verified' }; },
+    run: async () => { assert.fail('nothing may be installed over a running Omnigent'); },
+  }));
+  assert.equal(result.ok, true, 'a pending upgrade is a notice, not a failure');
+  assert.deepEqual(result.installed, []);
+  assert.equal(result.changed, false);
+  assert.deepEqual(result.upgrade, { state: 'pending', from: '0.16.0', to: '0.23.0', reason: 'in-use' });
+  assert.deepEqual(scanned, [path.join(directory, 'uv', 'tools', 'omnigent')]);
+  assert.deepEqual(checked, ['0.16.0'], 'the old install is still checked, so the old host is not reported broken');
+  assert.deepEqual(result.issues, []);
+});
+
+test('too little free disk keeps the old Omnigent instead of risking a half-written replacement', async t => {
+  const directory = await isolated(t), snapshot = drifting(directory, '0.16.0');
+  const result = await installDependencies(options(directory, {
+    discover: async () => structuredClone(snapshot), diskLow: () => true,
+    inUse: async () => { assert.fail('the disk check comes first and needs no process scan'); },
+    run: async () => { assert.fail('no installation on a full disk'); },
+  }));
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.upgrade, { state: 'pending', from: '0.16.0', to: '0.23.0', reason: 'low-disk' });
+});
+
+test('an explicit update that cannot replace a running Omnigent fails and names OMNIGENT_UPGRADE_PENDING', async t => {
+  for (const [reason, over] of [['in-use', { inUse: async () => ({ inUse: true, known: true }) }], ['low-disk', { diskLow: () => true }]]) {
+    const directory = await isolated(t), snapshot = drifting(directory, '0.16.0');
+    const result = await installDependencies(options(directory, {
+      update: true, discover: async () => structuredClone(snapshot), ...over,
+      run: async () => { assert.fail('a blocked update must not run uv'); },
+    }));
+    assert.equal(result.ok, false, reason);
+    assert.equal(result.upgrade.state, 'pending');
+    assert.equal(result.upgrade.reason, reason);
+    assert.match(result.issues[0], /OMNIGENT_UPGRADE_PENDING/);
+    assert.equal(result.steps.at(-1).status, 'blocked');
+  }
+});
+
+test('an explicit update of an Omnigent that already is the pinned version also waits for it to be idle', async t => {
+  const directory = await isolated(t), snapshot = drifting(directory, '0.23.0');
+  const result = await installDependencies(options(directory, {
+    update: true, discover: async () => structuredClone(snapshot),
+    inUse: async () => ({ inUse: true, known: true }),
+    run: async () => { assert.fail('replacing files under a running host is never allowed'); },
+  }));
+  assert.equal(result.ok, false);
+  assert.match(result.issues[0], /OMNIGENT_UPGRADE_PENDING/);
+});
+
+test('an unreadable, equal or pre-release-only difference is not drift, and image or global installs are never replaced', async t => {
+  const directory = await isolated(t);
+  const unmanaged = complete();
+  unmanaged.omnigent = { ...available('omnigent', '0.16.0', '/usr/local/bin'), python: '/opt/omnigent/venv/bin/python' };
+  const cases = [
+    ['equal', drifting(directory, '0.23.0'), {}],
+    ['unreadable version', (() => { const value = drifting(directory, '0.23.0'); delete value.omnigent.version; return value; })(), {}],
+    ['pre-release pin', drifting(directory, '0.23.0'), { env: { PATH: '/image/bin', PI_OMNIGENT_VERSION: '0.23.0-rc.1' } }],
+    ['image install of another version', unmanaged, {}],
+  ];
+  for (const [name, snapshot, over] of cases) {
+    const result = await installDependencies(options(directory, {
+      discover: async () => structuredClone(snapshot), ...over,
+      inUse: async () => { assert.fail(`${name}: no process scan without drift`); },
+      run: async () => { assert.fail(`${name}: nothing to install`); },
+    }));
+    assert.equal(result.ok, true, name);
+    assert.equal('upgrade' in result, false, name);
+    assert.deepEqual(result.installed, [], name);
+  }
+});
+
+test('a managed Omnigent newer than the pin is reported but never replaced without an explicit update', async t => {
+  const directory = await isolated(t), snapshot = drifting(directory, '0.26.0'), calls = [];
+  const settings = { discover: async () => structuredClone(snapshot),
+    inUse: async () => { assert.fail('a downgrade is not attempted, so nothing needs scanning'); },
+    run: async (command, args) => { calls.push(args); snapshot.omnigent.version = '0.23.0'; return { code: 0 }; } };
+  const left = await installDependencies(options(directory, settings));
+  assert.equal(left.ok, true);
+  assert.deepEqual(left.upgrade, { state: 'pending', from: '0.26.0', to: '0.23.0', reason: 'newer-installed' });
+  assert.deepEqual(calls, []);
+  const explicit = await installDependencies(options(directory, { ...settings, ...idle, update: true }));
+  assert.equal(explicit.ok, true);
+  assert.deepEqual(calls[0], ['tool', 'install', '--python', '3.12', '--force', 'omnigent==0.23.0']);
+  assert.deepEqual(explicit.upgrade, { state: 'applied', from: '0.26.0', to: '0.23.0' });
+});
+
+test('a failed replacement reports the failure and never claims the upgrade was applied', async t => {
+  const directory = await isolated(t), snapshot = drifting(directory, '0.16.0');
+  const result = await installDependencies(options(directory, {
+    discover: async () => structuredClone(snapshot),
+    run: async () => ({ code: 1, stdout: 'token: secret-output', stderr: '' }),
+  }));
+  assert.equal(result.ok, false);
+  assert.equal('upgrade' in result, false);
+  assert.match(result.issues[0], /installation failed/);
+  assert.ok(!JSON.stringify(result).includes('secret-output'));
+});
+
+test('the Omnigent install spec has no extras: the workspace-api extra is neither needed nor installed', async t => {
+  // A.4: Omnigent 0.23.0 advertises its workspace API only when connectrpc is importable, and refuses
+  // the calls gracefully otherwise. The plugin does not use the API, so the spec stays plain.
+  const directory = await isolated(t), snapshot = { ...complete(), omnigent: absent() }, specs = [];
+  await installDependencies(options(directory, {
+    discover: async () => structuredClone(snapshot),
+    run: async (command, args) => { specs.push(args.at(-1)); snapshot.omnigent = available('omnigent', '0.23.0', path.join(directory, 'bin')); return { code: 0 }; },
+  }));
+  assert.deepEqual(specs, ['omnigent==0.23.0']);
+  assert.doesNotMatch(specs[0], /\[/);
+});
