@@ -1,46 +1,139 @@
 {
-  "schema": "maintenance-preservation-release-preparation/v2",
+  "schema": "maintenance-preservation-release-preparation/v3",
   "packageName": "@woowtech/pi-omnigent-plugin",
-  "candidateVersion": "0.3.35",
-  "status": "UNPUBLISHED_COPY_INSTALL_FIX_PREPARATION",
-  "freshMainCommit": "475e0ee1fe3fa4c2a3b78a60b2ee34df77447746",
-  "reviewedV2ManifestSha256": "09e60d2c55e30b9fe295b70d4296b0d8ce94e3bdd89e6ed64882553d7e589c4b",
-  "reviewedRuntimeGuardSha256": "f22a9ee62a1ee9ca51c13ad875df5ca06571033d98ecd1d0802023d7f706ee83",
-  "independentStaticReview": {
-    "sha256": "1f5490cfed6d6c02c8fbb78b3dd24c784cfac27d74959111da503c50ecf8fdc4",
-    "status": "S1_S2_RESOLVED_STATIC_NO_ADDITIONAL_BLOCKER_FOUND"
+  "candidateVersion": "0.3.45-antigravity.0",
+  "status": "UNPUBLISHED_AI_WRITTEN_DRAFT_NOT_REVIEWED",
+  "basePluginVersion": "0.3.44-antigravity.0",
+  "baseCommit": "18cafac3f7e9d3c796470dc3c2d3e9fdb7080716",
+  "authorship": "Written by an AI assistant. No person has read or reviewed this code, the overlay or the tests.",
+  "omnigent": {
+    "pinned": "0.23.0",
+    "installSpec": "omnigent==0.23.0",
+    "extras": [],
+    "workspaceApiExtra": "not installed: a host without it does not advertise workspace_api and the server answers 'needs an update'; see docs/maintenance-preservation.md"
   },
-  "externalRootActualAcceptance": {
-    "sha256": "853401e8a7a5d552e269b25f1013fdd99cec66c069796aea8fa2ea0765ffa053",
-    "scope": "Omnigent0.16.0 Python3.12.14 read-only AFTER guard only; no host/provider/network/tenant",
-    "sourceAndThreePycUnchanged": true,
-    "stateDirectoryNotCreated": true
+  "core": {
+    "target": "omnigent/native/native_bridge_common.py",
+    "stockSha256": "d287e48384e7e11eccdbd3571eaa5f89fb3d2ab43493478c2d86522f1d3d1b0a",
+    "stockBytes": 10042,
+    "overlaySha256": "1b62da34d054cd56df1172241985566a4177ddc9c131e40bb51ca3bafe4f345d",
+    "overlayBytes": 15233,
+    "applicatorSha256": "8c1c5357e178473a0af5b567f35ca5926d998c7eb42e5e782eb5cbdf2d01ceef",
+    "applicatorBytes": 5949,
+    "sourceLockSha256": "08a081a3b2a00083e2cbcade439442fa2b66bd53ca1b63ee9710fea5a550b32b",
+    "consoleEntryBodySha256": "f2356b7e212bcff63f614285750e50422de13a325ca1491e712637c998325f5b",
+    "bundleManifestSha256": "81022ea315394614626d81fd61ebabbfb7fcb5858ae77d0778cdf05a9fae87a8",
+    "stockCapturedFrom": "PyPI wheel omnigent==0.23.0 installed with uv on Python 3.12 (source-lock capturedFrom); the stock bytes are also kept as tests/fixtures/maintenance-native-bridge-common.before.py",
+    "rule": "maintenance may remove a bridge folder only when it holds nothing but owner.pid and empty directories; it never follows a link and never removes an attachment cache; explicit session deletion is unchanged"
   },
-  "beforeScope": "Owned actual Omnigent0.16.0/Python3.12.14 fresh and force managed copy installs plus CI copy-install/strict-applicator seam; synthetic negative fixtures remain separate.",
+  "legacyVerifyOnly": {
+    "0.16.0": {
+      "role": "verify-only: accepted solely as an install that already carries this reviewed overlay; never applied, never installed by this plugin",
+      "carriedFrom": "plugin 0.3.44-antigravity.0 (git 18cafac), bytes unchanged",
+      "stockSha256": "2a80d492f6f844a8da0e7dbb3e8aaec396a2bbd525f6d042ddc3cf2eed6bccc6",
+      "stockBytes": 8754,
+      "bundleManifestSha256": "10661d8a69392857a1be7c87f8675ee085af81b852705f58c8938dcd81066706",
+      "sourceLockSha256": "3a3a30222dec807e18f785f34b1fc4201251d4ba43e005c7c8e510edb62133ab",
+      "files": {
+        "src/native-maintenance/legacy/0.16.0/overlay/omnigent/native/native_bridge_common.py": {
+          "bytes": 13872,
+          "sha256": "68f4c2a3c0a3aa75436a15828e325bd279995435d83931d93b12516cca303962"
+        },
+        "src/native-maintenance/legacy/0.16.0/source-lock.json": {
+          "bytes": 663,
+          "sha256": "3a3a30222dec807e18f785f34b1fc4201251d4ba43e005c7c8e510edb62133ab"
+        }
+      }
+    }
+  },
+  "maintenanceOnly": true,
+  "humanReviewed": false,
   "platformAcceptanceClaimed": false,
   "alreadyLoadedCodeAttested": false,
   "productionAdmission": false,
   "published": false,
-  "maintenanceOnly": true,
-  "priorReleasePreparationManifestSha256": "3d3d081ff771ee884209bce6bf8d0e5cb2f9e459d25ac4911d6900209ba509d0",
-  "basePrHead": "fe0bae4e10486b3b1046cdc439e471c8391dab49",
-  "ownedActualBeforeAcceptance": {
-    "installer": {
-      "receipt": "actual-owned-installer-short2-acceptance.json",
-      "sha256": "3a46bc89f736e3ea16dca79c41ea79bd92e0e10eec6ce935b4263b6cc2aab0a4"
-    },
-    "ciClient": {
-      "receipt": "actual-ci-copy-acceptance.json",
-      "sha256": "74a1e73785f6f796fdba84f2d8b5b7094addaba1edf1d8324b7843f9fba9c636"
-    },
-    "defaultLinkDiagnosis": {
-      "receipt": "actual-default-link-diagnosis.json",
-      "sha256": "81911dee631b70e1761983c34eebc358a49a60ca036bc4c3d6067e01af80b314"
-    },
-    "guardApplicatorLockOverlayUnchanged": true,
-    "fullCacheAndOtherInstallBytesAndIdentitiesUnchangedAroundGuard": true,
-    "sdkImported": false,
-    "hostProviderTenantCalls": false,
-    "platformAcceptanceClaimed": false
+  "verification": {
+    "ranOn": "2026-12-17, Linux, Node v22.23.4, reference Omnigent 0.23.0 on Python 3.12.3 (read-only reference install)",
+    "ran": [
+      {
+        "what": "Python tests (node bin/test-python.mjs, PI_OMNIGENT_REQUIRE_SDK=1, real Omnigent 0.23.0 as PI_OMNIGENT_TEST_PYTHON)",
+        "result": "169 tests, all passed"
+      },
+      {
+        "what": "Node tests (node --test tests/*.test.mjs without ui-installer.test.mjs, --test-concurrency=2)",
+        "result": "346 tests, 345 passed, 0 failed, 1 skipped (needs a Pi Web fixture)"
+      },
+      {
+        "what": "Node tests at the default concurrency on a machine with load average 22 to 24 from other jobs",
+        "result": "two runs, each with one timing-dependent failure in tests/common.test.mjs (a 300 ms child start; an 8-process lock race with a 250 ms hold), neither touched by this change; the file passed 3 of 3 alone"
+      },
+      {
+        "what": "tests/test_native_guard_behaviour.py and tests/test_omnigent_contract.py on the real package",
+        "result": "12 tests passed (included in the 169)"
+      },
+      {
+        "what": "node bin/check.mjs",
+        "result": "passed"
+      },
+      {
+        "what": "The kit's four install-time plugin patch scripts (origin/main of the native installer) applied twice to a copy of this tree with the version set to 0.3.44-antigravity.0",
+        "result": "all four exit 0, second pass changes nothing, patched sources parse, installer/upgrade/issues tests pass on the patched copy"
+      }
+    ],
+    "notRunInTheAuthoringEnvironment": [
+      "tests/server-contract/run.py (starts a real server and a real managed host; CI runs it against server 0.23.0 and 0.26.0)",
+      "tests/ui-installer.test.mjs (needs a docker PID namespace; CI runs it)",
+      "npm audit (CI)",
+      "a real uv --force replacement of a running install, a real macOS, any device, any production host"
+    ]
+  },
+  "superseded": {
+    "note": "The 0.3.35 preparation record for Omnigent 0.16.0, kept unchanged. Its receipts belong to that release and say nothing about 0.23.0.",
+    "record": {
+      "schema": "maintenance-preservation-release-preparation/v2",
+      "packageName": "@woowtech/pi-omnigent-plugin",
+      "candidateVersion": "0.3.35",
+      "status": "UNPUBLISHED_COPY_INSTALL_FIX_PREPARATION",
+      "freshMainCommit": "475e0ee1fe3fa4c2a3b78a60b2ee34df77447746",
+      "reviewedV2ManifestSha256": "09e60d2c55e30b9fe295b70d4296b0d8ce94e3bdd89e6ed64882553d7e589c4b",
+      "reviewedRuntimeGuardSha256": "f22a9ee62a1ee9ca51c13ad875df5ca06571033d98ecd1d0802023d7f706ee83",
+      "independentStaticReview": {
+        "sha256": "1f5490cfed6d6c02c8fbb78b3dd24c784cfac27d74959111da503c50ecf8fdc4",
+        "status": "S1_S2_RESOLVED_STATIC_NO_ADDITIONAL_BLOCKER_FOUND"
+      },
+      "externalRootActualAcceptance": {
+        "sha256": "853401e8a7a5d552e269b25f1013fdd99cec66c069796aea8fa2ea0765ffa053",
+        "scope": "Omnigent0.16.0 Python3.12.14 read-only AFTER guard only; no host/provider/network/tenant",
+        "sourceAndThreePycUnchanged": true,
+        "stateDirectoryNotCreated": true
+      },
+      "beforeScope": "Owned actual Omnigent0.16.0/Python3.12.14 fresh and force managed copy installs plus CI copy-install/strict-applicator seam; synthetic negative fixtures remain separate.",
+      "platformAcceptanceClaimed": false,
+      "alreadyLoadedCodeAttested": false,
+      "productionAdmission": false,
+      "published": false,
+      "maintenanceOnly": true,
+      "priorReleasePreparationManifestSha256": "3d3d081ff771ee884209bce6bf8d0e5cb2f9e459d25ac4911d6900209ba509d0",
+      "basePrHead": "fe0bae4e10486b3b1046cdc439e471c8391dab49",
+      "ownedActualBeforeAcceptance": {
+        "installer": {
+          "receipt": "actual-owned-installer-short2-acceptance.json",
+          "sha256": "3a46bc89f736e3ea16dca79c41ea79bd92e0e10eec6ce935b4263b6cc2aab0a4"
+        },
+        "ciClient": {
+          "receipt": "actual-ci-copy-acceptance.json",
+          "sha256": "74a1e73785f6f796fdba84f2d8b5b7094addaba1edf1d8324b7843f9fba9c636"
+        },
+        "defaultLinkDiagnosis": {
+          "receipt": "actual-default-link-diagnosis.json",
+          "sha256": "81911dee631b70e1761983c34eebc358a49a60ca036bc4c3d6067e01af80b314"
+        },
+        "guardApplicatorLockOverlayUnchanged": true,
+        "fullCacheAndOtherInstallBytesAndIdentitiesUnchangedAroundGuard": true,
+        "sdkImported": false,
+        "hostProviderTenantCalls": false,
+        "platformAcceptanceClaimed": false
+      }
+    }
   }
 }

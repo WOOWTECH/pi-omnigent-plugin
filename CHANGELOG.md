@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.45-antigravity.0 (unpublished draft)
+
+All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
+
+- Move the pinned Omnigent from 0.16.0 to 0.23.0 (the server's version). The native maintenance guard is re-derived for it: stock `native_bridge_common.py` is 10042 bytes (`d287e483...`), the overlay 15233 bytes (`1b62da34...`). The rule is unchanged: maintenance may remove a bridge folder only when it holds nothing but `owner.pid` and empty directories, never follows a link, and never removes an attachment cache. See `docs/maintenance-preservation.md`.
+- Keep an install that already carries the 0.3.44 overlay (Omnigent 0.16.0) acceptable while it is still serving: the guard verifies it (`legacy: true`, never patches it). An unpatched 0.16.0 is refused with the new reason `legacy-core-not-guarded`.
+- Version drift: when the plugin's own managed Omnigent is older than the pin and nothing runs from it, `installDependencies` replaces it (`uv tool install --force`, `UV_LINK_MODE=copy`) and runs the guard. When a managed host is running, or less than 1 GiB is free, or the installed version is newer, nothing is touched: the result carries `upgrade: { state: 'pending', reason }`, status and doctor report the new code `OMNIGENT_UPGRADE_PENDING`, and the old host keeps serving.
+- `pi-omnigent repair --update` is the explicit consent path: it stops the plugin's own host (new adapter action `stop_host`: SIGTERM, up to 60 seconds, never SIGKILL; `HOST_STOP_TIMEOUT` when it does not leave), replaces the install, runs the guard and starts the new host. A host the kit supervises is not stopped by the plugin.
+- `OMNIGENT_DATA_DIR` handed to the host is always a real directory: a symlink is resolved first (0.23.0's native bridges refuse a symlinked data directory), a dangling link or a file is `DATA_DIR_UNSAFE`. `pi-omnigent doctor` has new `omnigent` and `dataDir` checks.
+- The plugin keeps installing plain `omnigent==<pin>`: the `workspace-api` extra is not needed (a host without it does not advertise the capability, and the server answers "needs an update" instead of sending a workspace call). Contract tests pin this on the real package.
+- CI runs `tests/test_native_guard_behaviour.py` (the real 0.23.0 sweep with stock and overlay modules, with negative controls) and `tests/test_omnigent_contract.py` against the real Omnigent 0.23.0, and fails instead of skipping when the SDK is missing.
+- Known limits: the server-contract run and the UI installer test were not run in the authoring environment (CI runs them); `uv --force` can leave the old environment removed if it then fails, in which case `pi-omnigent repair` installs again; without `/proc` (macOS) the in-use scan falls back to `pgrep` and `ps`, and that path was only exercised with test doubles, never on a real macOS.
+
 ## 0.3.44-antigravity.0 (unpublished draft)
 
 - Pair only with Agent Connect 0.1.29-antigravity.0. Preserve the Omnigent adapter and add the Agent Connect Antigravity provider and permission-mode warning to the combined Pi Web adapter.

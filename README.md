@@ -1,6 +1,6 @@
 # Pi Omnigent Plugin
 
-**Draft; not release-ready:** consumer installation security and real-device acceptance are pending. Unpublished candidate `0.3.44-antigravity.0` pairs only with Agent Connect `0.1.29-antigravity.0`; the draft source, archive and runtime-lock identities are recorded in the combined adapter metadata. The source verifier checks the runtime lock; the installed UI gate checks the contributor version and adapter, while the native installer must verify the complete archive digest separately. Its combined Pi Web adapter exposes Antigravity and retains the existing Omnigent integration. Provider use still requires a working signed-in `agy` CLI; the permission mode must be checked in the client. This candidate does not install or patch Omnigent native harness code. Real signed-in operation remains to be verified.
+**Draft; not release-ready:** consumer installation security and real-device acceptance are pending. Unpublished candidate `0.3.45-antigravity.0` pairs only with Agent Connect `0.1.29-antigravity.0`; the draft source, archive and runtime-lock identities are recorded in the combined adapter metadata. The source verifier checks the runtime lock; the installed UI gate checks the contributor version and adapter, while the native installer must verify the complete archive digest separately. Its combined Pi Web adapter exposes Antigravity and retains the existing Omnigent integration. Provider use still requires a working signed-in `agy` CLI; the permission mode must be checked in the client. This candidate moves the pinned Omnigent from 0.16.0 to 0.23.0 (the server's version). The only Omnigent file the plugin changes is `omnigent/native/native_bridge_common.py`, with the re-derived maintenance overlay described in [maintenance preservation](docs/maintenance-preservation.md); it patches no provider or engine code. The code, the overlay and the tests are AI-written and have not been read or reviewed by a person. Real signed-in operation remains to be verified.
 
 The combined Pi Web production dependency audit passed in the isolated check. The full dependency audit still reports a high-severity advisory for the existing `dompurify@3.4.17` override; the source installer runs the full audit, so this remains a blocker for that install path.
 
@@ -12,7 +12,7 @@ The combined Pi Web production dependency audit passed in the isolated check. Th
 
 0.3.36 發布準備：Agent Connect 改為搭配 `@woowtech/pi-paseo` 0.1.21（修正 Ubuntu 上 pid 檔權限被拒絕；仍相容 0.1.20），維護保留檢查不通過時會在狀態與錯誤訊息裡寫出原因代碼（例如硬連結是 `unsafe-source-file`）。
 
-0.3.35 發布準備：在 SDK 安裝／更新與既有 host 啟動前，驗證指定 Omnigent 0.16.0 的 metadata、Python console entry 與原生維護保留修補。僅自有 uv 環境的已知原始碼可套用修補；映像內 SDK 必須已是精確修補後版本，未知狀態停止啟動。這是待審查／發布的原始碼與套件準備，不代表已發布、各平台驗收或現有 host 已載入修補。範圍與限制見 [maintenance preservation](docs/maintenance-preservation.md) 和 [changelog](CHANGELOG.md)。
+0.3.45 發布準備：預設 Omnigent 由 0.16.0 改為 0.23.0（與伺服器同版）。在 SDK 安裝／更新與既有 host 啟動前，驗證指定 Omnigent 0.23.0 的 metadata、Python console entry 與原生維護保留修補；修補是為 0.23.0 重新推導的 overlay，只更動 `omnigent/native/native_bridge_common.py`，規則不變：只有「僅含 owner.pid 與空資料夾」的橋接資料夾才可能被維護清掉，附件快取一律不刪。僅自有 uv 環境的已知原始碼可套用修補；映像內 SDK 必須已是精確修補後版本，未知狀態停止啟動。已經受保護的 0.16.0 只會被驗證、不會被套用，讓轉換期間仍在服務的舊 host 不被誤報損壞；未修補的 0.16.0 以 `legacy-core-not-guarded` 拒絕。自有環境的 Omnigent 版本比釘選版舊時：沒有任何程序從該環境執行，就自動 `uv tool install --force`（`UV_LINK_MODE=copy`）並重新驗證；host 仍在執行、磁碟不足 1 GiB 或已安裝版本較新時不動任何檔案，回報 `OMNIGENT_UPGRADE_PENDING`（通知，不是失敗），舊 host 繼續服務。明確執行 `pi-omnigent repair --update` 才會停止插件自己的 host（SIGTERM，最長 60 秒，不用 SIGKILL）、強制重裝、驗證並啟動新 host。這是待審查／發布的原始碼與套件準備，不代表已發布、各平台驗收或現有 host 已載入修補；內容為 AI 撰寫、尚未經真人審閱。範圍與限制見 [maintenance preservation](docs/maintenance-preservation.md) 和 [changelog](CHANGELOG.md)。
 
 原始碼候選版 0.3.34 將共用介面的 Paseo 分頁通用化為 **Agent Connect**，可選擇 Woowtech Smart、Apporo Smart 或 Paseo；需要搭配 `@woowtech/pi-paseo` 0.1.20。套件 ID 與既有設定路徑不變。候選版尚未代表各平台已發布或部署；跨 repo 驗證與五個平台的接續更新見 [Agent Connect rollout](docs/agent-connect-rollout.md)。
 
@@ -94,13 +94,13 @@ v0.3.9 在登入／修復及 Codex 驗證時，將明確設定的 gateway／key�
 - `/omnigent reconnect`：先取消連結，再重新詢問 server、帳號與遮罩密碼。
 - `/omnigent status`：主機、三種引擎與驗證狀態。
 - `/omnigent open`：取得 Omnigent 介面連結，在瀏覽器開啟。
-- `/omnigent repair`：重新連線並驗證。
+- `/omnigent repair`：重新連線並驗證。命令列 `pi-omnigent repair --update` 另外同意更換 Omnigent：停止插件自己的 host、強制重裝成釘選版本、驗證後啟動新 host（說明見 [maintenance preservation](docs/maintenance-preservation.md)）。
 - `/omnigent verify`：驗證當下已安裝引擎的實際回覆。
 - `/omnigent catalog`：查看主機可用模型、引擎與 Agent 模板。
 
 模型可調用 `omnigent_status`、`omnigent_catalog`、`omnigent_verify`、`omnigent_open`。登入只使用設定 UI，不接受模型傳入密碼。
 
-取消連結只處理本機 host 與該 server 的本機登入，不撤銷帳號在其他容器的登入。Omnigent 0.16 的公開 API 未提供刪除 host 註冊紀錄；插件保留 host ID 與歷史對話，重連後沿用同一筆主機。取消後會清除插件的驗證結果，重新登入並收到實際回覆才能再次標記 ready。
+取消連結只處理本機 host 與該 server 的本機登入，不撤銷帳號在其他容器的登入。Omnigent 的公開 API（0.16 起，0.23.0 仍然）未提供刪除 host 註冊紀錄；插件保留 host ID 與歷史對話，重連後沿用同一筆主機。取消後會清除插件的驗證結果，重新登入並收到實際回覆才能再次標記 ready。
 
 ## 完成標準
 
@@ -116,7 +116,7 @@ v0.3.14 在插件自己建立的驗證對話中，若 Pi／Claude 主終端的�
 
 ## 執行環境
 
-需要 Node.js ≥ 22.19、Pi SDK ≥ 1.0、Python 3.12（uv 可下載）與原生引擎所需的 tmux。預設 Omnigent 版本為 0.16.0，介面合約以這個版本驗證。插件沿用已安裝的 Omnigent 版本與既有 host 身分；缺少的 Omnigent 套件裝在插件自己的資料目錄。有現成 `/etc/omnigent-host` 管理器時，直接沿用；一般容器則啟動插件管理的 host。
+需要 Node.js ≥ 22.19、Pi SDK ≥ 1.0、Python 3.12（uv 可下載）與原生引擎所需的 tmux。預設 Omnigent 版本為 0.23.0，介面合約以這個版本驗證（CI 對真實 0.23.0 套件跑契約測試）。映像內或全域的 Omnigent 沿用、不更換；插件自己資料目錄裡的 Omnigent 若是舊版，依上述規則更換為釘選版。缺少的 Omnigent 套件裝在插件自己的資料目錄，只裝基本套件，不裝 `workspace-api` 選用套件：沒有它的 host 不宣告 `workspace_api` 能力，伺服器的 workspace 路由會回覆「host 需要更新」而不向它送呼叫，插件本身也不使用 workspace API（理由見 maintenance preservation）。交給 host 的 `OMNIGENT_DATA_DIR` 一律是真實目錄（符號連結會先解析；0.23.0 的原生橋接拒絕符號連結），`pi-omnigent doctor` 會顯示並檢查它。插件沿用既有 host 身分。有現成 `/etc/omnigent-host` 管理器時，直接沿用；一般容器則啟動插件管理的 host。
 
 Linux 容器須提供 util-linux 的 `flock`，插件用它避免多個設定／驗證操作同時改寫狀態。程序意外退出後，核心會釋放鎖；插件不刪除 `.flock` 檔。版本查詢可重用 10 分鐘，執行檔變更或移除立即失效（包裝腳本如 `pi`、`codex` 背後的程式就地升級時，最長 10 分鐘後才看到新版本）；驗證與設定一律重新查詢，回條記的是實際回覆的版本；登入與主機在線狀態每次重新查詢。
 
