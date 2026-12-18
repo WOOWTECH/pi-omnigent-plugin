@@ -507,6 +507,8 @@ class Plugin:
             pid = int(pid)
             if pid <= 1:
                 return False
+            if not Plugin.has_proc():
+                return marker in (Plugin.ps_info(pid) or {}).get("command", "")
             command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ")
             return marker.encode() in command
         except (TypeError, ValueError, OSError):
@@ -926,14 +928,57 @@ class Plugin:
                 raise PluginError("host_connect_timeout", "登入已完成，host 尚未在線；請查看插件狀態與 host supervisor。")
             self.sleep(2)
 
-    @staticmethod
-    def process_identity(pid: int) -> dict:
+    @classmethod
+    def process_identity(cls, pid: int) -> dict:
+        """Which incarnation of a pid this is. On Linux the start tick and the boot id (both in /proc). Without /proc
+        (macOS) the start time `ps` prints for it, as text, and no boot id: a pid that is reused starts at another
+        time, which is what the receipt is compared with (src/common.mjs processInfo reads the same text)."""
+        if not cls.has_proc():
+            info = cls.ps_info(pid)
+            return {'processStart': info['start']} if info else {}
         try:
             stat = Path(f'/proc/{pid}/stat').read_text()
             return {'processStart': stat[stat.rfind(')') + 2:].split()[19],
                     'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
         except (OSError, IndexError):
             return {}
+
+    # ---- what is known about a process: /proc where there is one, `ps` where there is none (macOS) ----
+
+    PS_TIMEOUT_SECONDS = 10
+    # `ps -o lstart=` as macOS and procps print it: "Fri Dec 18 10:00:00 2026" (the day may be padded with a space).
+    PS_START = re.compile(r'[A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}')
+
+    @staticmethod
+    def has_proc() -> bool:
+        """Is there a /proc to read processes from? Linux has one, macOS has none."""
+        return os.path.isdir('/proc/self')
+
+    @classmethod
+    def ps_info(cls, pid: int) -> dict | None:
+        """What `ps` says about one process: { state, uid, start, command }. {} when ps ran and there is no such
+        process, None when ps could not be run or its answer is not understood (so nothing is concluded from it).
+        The same four facts, and the same fixed TZ and LC_ALL (one process always prints the same start text), as
+        processInfo in src/common.mjs. `command` is the whole command line as one text (ps cannot split it) and is
+        empty for a zombie."""
+        try:
+            done = subprocess.run(['ps', '-ww', '-o', 'stat=', '-o', 'uid=', '-o', 'lstart=', '-o', 'command=', '-p', str(int(pid))],
+                                  capture_output=True, text=True, timeout=cls.PS_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+                                  env={**os.environ, 'TZ': 'UTC', 'LC_ALL': 'C'})
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        lines = (done.stdout or '').strip().splitlines()
+        if not lines:
+            return {} if done.returncode == 1 else None
+        if done.returncode != 0:
+            return None
+        parts = lines[0].strip().split(None, 7)
+        if len(parts) < 7 or not re.fullmatch(r'[A-Za-z]\S*', parts[0]) or not re.fullmatch(r'[0-9]{1,10}', parts[1]):
+            return None
+        start = ' '.join(parts[2:7])
+        if not cls.PS_START.fullmatch(start):
+            return None
+        return {'state': parts[0][0], 'uid': int(parts[1]), 'start': ' '.join(start.split()), 'command': parts[7] if len(parts) > 7 else ''}
 
     def host_process_record(self) -> dict:
         descriptor = None
@@ -967,8 +1012,10 @@ class Plugin:
 
     def proven_stale_process(self, record: dict) -> bool:
         pid = record.get('pid')
-        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1 or not self.complete_process_identity(record):
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
             return False
+        if not self.complete_process_identity(record):
+            return self.stale_by_start_text(record, pid)
         # A container restart can reuse the PID for a process under another
         # UID. The kernel start tick and boot ID prove whether it is the same
         # process; owner equality is neither necessary nor sufficient here.
@@ -976,12 +1023,25 @@ class Plugin:
         current = self.process_identity(pid)
         return self.complete_process_identity(current) and any(record[key] != current[key] for key in ('bootId', 'processStart'))
 
+    def stale_by_start_text(self, record: dict, pid: int) -> bool:
+        """Without /proc (macOS) the receipt holds the start time `ps` printed, and no boot id: a pid that now
+        starts at another time is another process, and the receipt is stale. Never true where /proc exists."""
+        start = record.get('processStart')
+        if self.has_proc() or 'bootId' in record or not isinstance(start, str) or not self.PS_START.fullmatch(start):
+            return False
+        current = self.process_identity(pid).get('processStart')
+        return isinstance(current, str) and self.PS_START.fullmatch(current) is not None and current != start
+
     def current_owned_host(self, server: str) -> dict | None:
         """Find an existing exact installation host before replacing a stale marker.
 
         Called only under host-launch.lock after same-host/account authorization.
         Ambiguous or unreadable possible hosts fail closed; no process is signaled.
+        Without /proc (macOS) no process can be searched: none is adopted, and the caller starts a host, which
+        Omnigent itself refuses when another one of this installation is still running.
         """
+        if not self.has_proc():
+            return None
         matches = []
         try:
             for process in Path('/proc').iterdir():
@@ -1034,6 +1094,8 @@ class Plugin:
             raise PluginError('host_process_mismatch', '既有 host 程序回條不正確。')
         if record.get('server') != server:
             raise PluginError('host_process_mismatch', '既有 host 程序的 server 不符。')
+        if not self.has_proc():
+            return self.managed_host_pid_by_ps(server, record, pid)
         process = Path(f'/proc/{pid}')
         try:
             process_stat = process.stat()
@@ -1063,13 +1125,45 @@ class Plugin:
             raise PluginError("host_process_mismatch", "無法確認插件管理的 host 程序；取消連結前請先檢查主機狀態。")
         return pid
 
-    @staticmethod
-    def process_state(pid: int) -> str | None:
+    def managed_host_pid_by_ps(self, server: str, record: dict, pid: int) -> int | None:
+        """managed_host_pid where there is no /proc (macOS): the pid, then what `ps` shows. A process is this
+        installation's host only when it exists, is not dead, belongs to this user, is `omnigent host --server <server>`
+        and is the incarnation the receipt recorded (the start time `ps` printed then). The environment of the process
+        (the configuration and data folders) cannot be read there, so that proof is the receipt itself, which lives in
+        this installation's own state folder. Anything that cannot be confirmed is HOST_PROCESS_MISMATCH: no signal is
+        sent to a process that is not proven."""
+        unconfirmed = PluginError('host_process_mismatch', '無法確認既有 host 程序身分。')
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            raise unconfirmed from None  # it exists, under another user
+        info = self.ps_info(pid)
+        if info is None:
+            raise unconfirmed
+        if not info or info['state'] in ('Z', 'X'):
+            # Gone, or killed and only waiting for its parent to collect it (see the /proc branch).
+            return None
+        shape = re.search(r'(?:^|\s)\S*omnigent\S*\s+host\s+--server\s+' + re.escape(server) + r'(?:\s|$)', info['command'])
+        valid = shape is not None and info['uid'] == os.getuid() and 'bootId' not in record
+        # The start time is the proof that this is the process the receipt recorded and not a later one under the same
+        # pid, so a receipt without one (an older plugin wrote no identity on a Mac) proves nothing here.
+        valid = valid and record.get('processStart') == info['start']
+        if not valid:
+            raise PluginError("host_process_mismatch", "無法確認插件管理的 host 程序；取消連結前請先檢查主機狀態。")
+        return pid
+
+    @classmethod
+    def process_state(cls, pid: int) -> str | None:
         """The state letter in /proc/<pid>/stat (R, S, D, T, Z zombie, X dead, ...), or None when it cannot be read.
+        Without /proc (macOS) it is the first letter of what `ps -o stat=` prints.
 
         The letter is the first field after the last ")": the command name inside the parentheses may hold spaces
         and ")". The JavaScript side reads it the same way (processInfo in src/common.mjs).
         """
+        if not cls.has_proc():
+            return (cls.ps_info(pid) or {}).get("state")
         try:
             text = Path(f"/proc/{pid}/stat").read_text()
         except OSError:
@@ -1084,9 +1178,13 @@ class Plugin:
         and kill(pid, 0) still answers, but it runs nothing and holds nothing. An unreadable state is not a zombie."""
         return cls.process_state(pid) in ("Z", "X")
 
-    @staticmethod
-    def process_gone(pid: int) -> bool:
-        """Exited, or dead and only waiting to be reaped (a zombie keeps its /proc entry)."""
+    @classmethod
+    def process_gone(cls, pid: int) -> bool:
+        """Exited, or dead and only waiting to be reaped (a zombie keeps its /proc entry). Without /proc (macOS) `ps`
+        says: no such process, or a state of Z or X; when ps cannot answer the process is not called gone."""
+        if not cls.has_proc():
+            info = cls.ps_info(pid)
+            return info is not None and (not info or info["state"] in ("Z", "X"))
         try:
             text = Path(f"/proc/{pid}/stat").read_text()
         except FileNotFoundError:
@@ -1094,6 +1192,49 @@ class Plugin:
         except OSError:
             return False
         return text[text.rfind(")") + 2:].split()[0] in ("Z", "X")
+
+    @classmethod
+    def process_parents(cls):
+        """A function pid -> parent pid (None when it cannot be told): /proc/<pid>/stat where there is a /proc,
+        otherwise one table of `ps -ax -o pid=,ppid=` read now (macOS)."""
+        if cls.has_proc():
+            def from_proc(pid):
+                try:
+                    text = Path(f"/proc/{pid}/stat").read_text()
+                except OSError:
+                    return None
+                fields = text[text.rfind(")") + 2:].split() if ")" in text else []
+                return int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else None
+            return from_proc
+        table = {}
+        try:
+            done = subprocess.run(["ps", "-ax", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True,
+                                  timeout=cls.PS_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"})
+            if done.returncode == 0:
+                for line in done.stdout.splitlines():
+                    fields = line.split()
+                    if len(fields) == 2 and all(field.isdigit() for field in fields):
+                        table[int(fields[0])] = int(fields[1])
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        return table.get
+
+    @classmethod
+    def runs_below(cls, ancestor: int, pid: int | None = None) -> bool:
+        """Does `ancestor` stand somewhere above this process (or `pid`): is its parent chain, parent by parent, led to
+        it? False when the chain breaks off before it, which includes a chain that cannot be read. A process that
+        left its parent behind (a tmux server, a daemon) is not seen to be below the host that started it."""
+        parent_of = cls.process_parents()
+        current, seen = os.getpid() if pid is None else pid, set()
+        for _ in range(64):
+            parent = parent_of(current)
+            if parent is None or parent <= 1 or parent in seen:
+                return False
+            if parent == ancestor:
+                return True
+            seen.add(parent)
+            current = parent
+        return False
 
     def stop_host(self) -> dict:
         """Stop the host this plugin started, keeping the login, the registration and every receipt.
@@ -1103,7 +1244,9 @@ class Plugin:
         clears no credential, and it signals only a process that managed_host_pid() proves is this
         installation's host (HOST_PROCESS_MISMATCH otherwise). A host owned by a deployment
         supervisor is not the plugin's to stop. SIGTERM only: a host that does not leave within the
-        wait is reported (HOST_STOP_TIMEOUT), never killed.
+        wait is reported (HOST_STOP_TIMEOUT), never killed. A command that runs inside a conversation of
+        the host it would stop is refused (HOST_RUNS_THIS_COMMAND) before anything is signaled: the stop
+        would end the command with the conversation, half way through replacing Omnigent.
         """
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         descriptor = os.open(self.state_dir / "host-launch.lock", os.O_CREAT | os.O_RDWR, 0o600)
@@ -1127,6 +1270,8 @@ class Plugin:
                 raise
             if pid is None:
                 return {"stopped": False, "reason": "not-running"}
+            if self.runs_below(pid):
+                raise PluginError("host_runs_this_command", "這個指令是在外掛自己 host 的對話裡執行的；更換 Omnigent 必須先停止該 host，指令會跟著中斷。尚未停止任何程序，請改在一般終端機執行。")
             try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:

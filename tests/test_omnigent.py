@@ -1480,6 +1480,389 @@ class AdapterTests(unittest.TestCase):
         adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": os.getpid(), "server": "https://server.example"})
         self.assert_code("HOST_PROCESS_MISMATCH", lambda: plugin.managed_host_pid("https://server.example"))
 
+    # ---- without /proc (macOS): the same questions, answered by `ps` ----
+
+    START = "Fri Dec 18 10:00:00 2026"
+    MAC_SERVER = "https://server.example"
+    MAC_HOST = "/Users/me/.pi/state/uv/tools/omnigent/bin/python -I -B /Users/me/.pi/state/uv/tools/omnigent/bin/omnigent host --server https://server.example --non-interactive --no-open"
+
+    @staticmethod
+    def ps_row(command, state="S", uid=None, start="Fri Dec 18 10:00:00 2026"):
+        # What `ps -ww -o stat= -o uid= -o lstart= -o command= -p PID` prints: the columns are padded to a fixed width.
+        return f"{state:<8}{os.getuid() if uid is None else uid:>6} {start} {command}\n"
+
+    class PsWorld:
+        """The processes of a Mac as `ps` and kill(2) show them: a row per pid, a parent per pid, and what a signal does."""
+
+        def __init__(self, rows=None, parents=None):
+            self.rows, self.parents = dict(rows or {}), dict(parents or {})
+            self.calls, self.signals = [], []
+            self.fail = None          # an exception ps itself dies of
+            self.stubborn = False     # a host that does not leave when asked
+            self.foreign = set()      # pids kill(pid, 0) answers EPERM for
+
+        def run(self, command, **kwargs):
+            self.calls.append((list(command), kwargs))
+            if self.fail:
+                raise self.fail
+            assert command[0] == "ps", command
+            if "-p" in command:
+                row = self.rows.get(int(command[command.index("-p") + 1]))
+                return types.SimpleNamespace(returncode=0 if row else 1, stdout=row or "", stderr="")
+            assert command[1:] == ["-ax", "-o", "pid=", "-o", "ppid="], command
+            return types.SimpleNamespace(returncode=0, stdout="".join(f"{pid:>6}{parent:>6}\n" for pid, parent in self.parents.items()), stderr="")
+
+        def kill(self, pid, sig):
+            self.signals.append((pid, sig))
+            if pid in self.foreign:
+                raise PermissionError()
+            if pid not in self.rows:
+                raise ProcessLookupError()
+            if sig == signal.SIGTERM and not self.stubborn:
+                self.rows.pop(pid)
+
+    def mac(self, rows=None, parents=None):
+        world = self.PsWorld(rows, parents)
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(adapter.Plugin, "has_proc", return_value=False))
+        stack.enter_context(patch.object(adapter.subprocess, "run", side_effect=world.run))
+        stack.enter_context(patch.object(adapter.os, "kill", side_effect=world.kill))
+        return world
+
+    def mac_plugin(self, receipt=None, **request):
+        plugin = self.plugin(allowManagedHost=True, omnigentBin=sys.executable, **request)
+        plugin.state_dir.mkdir(parents=True, exist_ok=True)
+        if receipt is not None:
+            adapter.atomic_json(plugin.state_dir / "host-process.json", {"server": self.MAC_SERVER, **receipt})
+        return plugin
+
+    def test_without_proc_ps_answers_state_owner_start_and_the_whole_command_line(self):
+        world = self.mac({4242: self.ps_row(self.MAC_HOST, state="S+"), 4243: self.ps_row("(python3.12)", state="Z"),
+                          4244: self.ps_row("/bin/sleep 5", start="Fri Dec  4 07:05:09 2026"),
+                          4245: self.ps_row("", state="Ss")})
+        self.assertEqual(adapter.Plugin.ps_info(4242), {"state": "S", "uid": os.getuid(), "start": self.START, "command": self.MAC_HOST})
+        command, kwargs = world.calls[0]
+        self.assertEqual(command, ["ps", "-ww", "-o", "stat=", "-o", "uid=", "-o", "lstart=", "-o", "command=", "-p", "4242"])
+        self.assertEqual((kwargs["env"]["TZ"], kwargs["env"]["LC_ALL"]), ("UTC", "C"), "one process always prints the same start text")
+        self.assertGreater(kwargs["timeout"], 0)
+        self.assertEqual(adapter.Plugin.ps_info(4243)["state"], "Z")
+        # ps pads a day of one digit with a space; the text kept is the same whichever way it was padded.
+        self.assertEqual(adapter.Plugin.ps_info(4244)["start"], "Fri Dec 4 07:05:09 2026")
+        self.assertEqual(adapter.Plugin.ps_info(4245)["command"], "")
+        self.assertEqual(adapter.Plugin.ps_info(999), {}, "no such process")
+
+    def test_without_proc_what_ps_cannot_say_is_not_taken_for_an_answer(self):
+        world = self.mac({1: "S 501 not a date at all /bin/x\n", 2: "S abc Fri Dec 18 10:00:00 2026 /bin/x\n", 3: "77 501 Fri Dec 18 10:00:00 2026 /bin/x\n",
+                          4: "S 501 Fri Dec 18 10:00:00 /bin/x\n", 5: "\n"})
+        for pid in (1, 2, 3, 4, 5):
+            with self.subTest(pid=pid):
+                self.assertIsNone(adapter.Plugin.ps_info(pid))
+        for error in (FileNotFoundError("no ps"), subprocess.TimeoutExpired("ps", 10), PermissionError("sandbox")):
+            with self.subTest(error=type(error).__name__):
+                world.fail = error
+                self.assertIsNone(adapter.Plugin.ps_info(4242))
+                self.assertIsNone(adapter.Plugin.process_state(4242))
+                self.assertFalse(adapter.Plugin.process_gone(4242), "a process ps cannot be asked about is not called gone")
+                self.assertEqual(adapter.Plugin.process_identity(4242), {})
+                self.assertFalse(adapter.Plugin.process_matches(4242, "omnigent"))
+
+    def test_without_proc_state_gone_and_identity_come_from_ps(self):
+        self.mac({10: self.ps_row(self.MAC_HOST), 11: self.ps_row("(omnigent)", state="Z"), 12: self.ps_row("x", state="X"), 13: self.ps_row("x", state="R+")})
+        for pid, state in ((10, "S"), (11, "Z"), (12, "X"), (13, "R")):
+            with self.subTest(pid=pid):
+                self.assertEqual(adapter.Plugin.process_state(pid), state)
+                self.assertEqual(adapter.Plugin.process_gone(pid), state in "ZX")
+                self.assertEqual(adapter.Plugin.process_zombie(pid), state in "ZX")
+        self.assertTrue(adapter.Plugin.process_gone(99), "no such process")
+        self.assertIsNone(adapter.Plugin.process_state(99))
+        # The incarnation of a pid is its start time as text, and no boot id: macOS has no boot id to read.
+        self.assertEqual(adapter.Plugin.process_identity(10), {"processStart": self.START})
+        self.assertEqual(adapter.Plugin.process_identity(99), {})
+        self.assertTrue(adapter.Plugin.process_matches(10, "omnigent"))
+        self.assertFalse(adapter.Plugin.process_matches(13, "omnigent"))
+        self.assertFalse(adapter.Plugin.process_matches(99, "omnigent"))
+        self.assertFalse(adapter.Plugin.process_matches(1, "omnigent"))
+
+    def test_without_proc_a_receipt_is_stale_only_when_the_pid_now_starts_at_another_time(self):
+        self.mac({4242: self.ps_row("/usr/bin/vim notes.txt", start="Sat Dec 19 08:00:00 2026")})
+        plugin = self.plugin()
+        stale = {"pid": 4242, "server": self.MAC_SERVER, "processStart": self.START}
+        self.assertTrue(plugin.proven_stale_process(stale), "another start time: another process under the same pid")
+        self.assertFalse(plugin.proven_stale_process({**stale, "processStart": "Sat Dec 19 08:00:00 2026"}), "the same process")
+        self.assertFalse(plugin.proven_stale_process({"pid": 4242, "server": self.MAC_SERVER}), "no start recorded: nothing is proven")
+        self.assertFalse(plugin.proven_stale_process({**stale, "processStart": "yesterday"}))
+        self.assertFalse(plugin.proven_stale_process({**stale, "processStart": "12345"}), "a start tick is a Linux receipt; it is not compared with a date")
+        self.assertFalse(plugin.proven_stale_process({**stale, "bootId": "00000000-0000-4000-8000-000000000001"}), "a receipt with a boot id is not one written without /proc")
+        self.assertFalse(plugin.proven_stale_process({**stale, "pid": 999}), "no process at all under the pid: the receipt is not stale, nothing holds it")
+        with patch.object(adapter.Plugin, "ps_info", return_value=None):
+            self.assertFalse(plugin.proven_stale_process(stale), "ps could not be asked: not proven")
+
+    def test_with_proc_a_start_text_receipt_is_never_judged_by_the_start_text_rule(self):
+        # The rule exists for systems without /proc only: on Linux the kernel start tick and the boot id decide.
+        plugin = self.plugin()
+        with patch.object(adapter.Plugin, "ps_info", side_effect=AssertionError("not asked where /proc exists")):
+            self.assertFalse(plugin.proven_stale_process({"pid": os.getpid(), "server": self.MAC_SERVER, "processStart": "Thu Jan 1 00:00:00 1970"}))
+
+    def test_without_proc_stop_host_ends_the_host_it_can_prove_and_only_that(self):
+        world = self.mac({4242: self.ps_row(self.MAC_HOST)}, {os.getpid(): 5000, 5000: 1})
+        plugin = self.mac_plugin({"pid": 4242, "processStart": self.START}, timeoutSeconds=30)
+        before = (plugin.state_dir / "host-process.json").read_bytes()
+        self.assertEqual(plugin.stop_host(), {"stopped": True, "reason": "terminated"})
+        self.assertEqual(world.signals, [(4242, 0), (4242, signal.SIGTERM)], "looked at with signal 0, asked to leave once, never killed")
+        self.assertEqual(self.auth.cleared, [], "stopping the host is not a sign-out")
+        self.assertEqual(before, (plugin.state_dir / "host-process.json").read_bytes(), "the receipt stays")
+
+    def test_without_proc_stop_host_reports_a_host_that_does_not_leave_and_never_escalates(self):
+        world = self.mac({4242: self.ps_row(self.MAC_HOST)}, {os.getpid(): 1})
+        world.stubborn = True
+        plugin = self.mac_plugin({"pid": 4242, "processStart": self.START})
+        self.assert_code("HOST_STOP_TIMEOUT", plugin.stop_host)
+        self.assertEqual([item for item in world.signals if item[1] != 0], [(4242, signal.SIGTERM)])
+        self.assertGreaterEqual(self.clock.value, 60)
+
+    def test_without_proc_stop_host_does_nothing_for_a_host_that_is_gone_or_only_waiting_to_be_collected(self):
+        world = self.mac({4243: self.ps_row("(python3.12)", state="Z")})
+        plugin = self.mac_plugin({"pid": 4242, "processStart": self.START})
+        self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "not-running"}, "nothing holds the pid")
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": 4243, "server": self.MAC_SERVER, "processStart": self.START})
+        self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "not-running"}, "a zombie runs nothing")
+        self.assertEqual([item for item in world.signals if item[1] != 0], [])
+        os.unlink(plugin.state_dir / "host-process.json")
+        self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "no-managed-host"})
+
+    def test_without_proc_stop_host_never_signals_what_it_cannot_prove_to_be_the_host(self):
+        other = self.MAC_HOST.replace("https://server.example", "https://other.example")
+        cases = {
+            "not a host at all": ({4242: self.ps_row("/usr/bin/vim notes.txt")}, {"processStart": self.START}),
+            "a host of another server": ({4242: self.ps_row(other)}, {"processStart": self.START}),
+            "another user's process": ({4242: self.ps_row(self.MAC_HOST, uid=os.getuid() + 1)}, {"processStart": self.START}),
+            "another start time: the receipt is stale": ({4242: self.ps_row(self.MAC_HOST, start="Sat Dec 19 08:00:00 2026")}, {"processStart": self.START}),
+            "a receipt without a start": ({4242: self.ps_row(self.MAC_HOST)}, {}),
+            "a receipt with a boot id": ({4242: self.ps_row(self.MAC_HOST)}, {"processStart": self.START, "bootId": "00000000-0000-4000-8000-000000000001"}),
+            "the word omnigent only in an argument": ({4242: self.ps_row("/usr/bin/vim omnigent host --server https://server.example.txt")}, {"processStart": self.START}),
+        }
+        for name, (rows, receipt) in cases.items():
+            with self.subTest(name):
+                world = self.mac(rows, {os.getpid(): 1})
+                plugin = self.mac_plugin({"pid": 4242, **receipt})
+                if name.startswith("another start time"):
+                    # the start differs, so the receipt names a process that is gone: the pid is not signaled, and it is said so
+                    self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "stale-record"})
+                else:
+                    self.assert_code("HOST_PROCESS_MISMATCH", plugin.stop_host)
+                self.assertEqual([item for item in world.signals if item[1] != 0], [], "nothing was signaled")
+
+    def test_without_proc_stop_host_fails_closed_when_ps_or_the_process_cannot_be_read(self):
+        world = self.mac({4242: self.ps_row(self.MAC_HOST)}, {os.getpid(): 1})
+        plugin = self.mac_plugin({"pid": 4242, "processStart": self.START})
+        world.fail = subprocess.TimeoutExpired("ps", 10)
+        self.assert_code("HOST_PROCESS_MISMATCH", plugin.stop_host)
+        world.fail = None
+        world.foreign.add(4242)  # kill(pid, 0): it exists, under another user
+        self.assert_code("HOST_PROCESS_MISMATCH", plugin.stop_host)
+        self.assertEqual([item for item in world.signals if item[1] != 0], [])
+
+    def test_a_command_inside_a_conversation_of_the_host_it_would_stop_is_refused_before_anything_is_signaled(self):
+        # python adapter -> pi-omnigent (node) -> a conversation's shell -> a runner -> the host.
+        mine = os.getpid()
+        world = self.mac({4242: self.ps_row(self.MAC_HOST)}, {mine: 6001, 6001: 6000, 6000: 5000, 5000: 4242, 4242: 1})
+        plugin = self.mac_plugin({"pid": 4242, "processStart": self.START})
+        with self.assertRaises(adapter.PluginError) as caught:
+            plugin.stop_host()
+        self.assertEqual(caught.exception.code, "HOST_RUNS_THIS_COMMAND")
+        self.assertEqual([item for item in world.signals if item[1] != 0], [], "the host was not asked to leave")
+        self.assertIn(4242, world.rows)
+        # From an ordinary terminal, the same host is stopped.
+        world.parents = {mine: 6001, 6001: 6000, 6000: 1}
+        self.assertEqual(plugin.stop_host(), {"stopped": True, "reason": "terminated"})
+
+    def test_runs_below_follows_the_parent_chain_and_a_chain_that_breaks_off_leads_nowhere(self):
+        mine = os.getpid()
+        self.mac(parents={mine: 30, 30: 20, 20: 10, 10: 1, 77: 78, 78: 77})
+        for ancestor, expected in ((30, True), (20, True), (10, True), (1, False), (99, False)):
+            with self.subTest(ancestor=ancestor):
+                self.assertEqual(adapter.Plugin.runs_below(ancestor), expected)
+        self.assertFalse(adapter.Plugin.runs_below(9, pid=77), "a loop in the table ends the walk")
+        self.assertTrue(adapter.Plugin.runs_below(10, pid=30))
+        self.assertFalse(adapter.Plugin.runs_below(30, pid=10), "a process is not below its own child")
+
+    def test_runs_below_without_a_readable_chain_does_not_claim_anything(self):
+        world = self.mac(parents={os.getpid(): 30})
+        self.assertFalse(adapter.Plugin.runs_below(40), "the chain stops at a process the table does not know")
+        world.fail = FileNotFoundError("no ps")
+        self.assertFalse(adapter.Plugin.runs_below(30))
+
+    def test_with_proc_the_parent_chain_is_read_from_proc_stat(self):
+        def fake_path(chain):
+            class FakePath:
+                def __init__(self, text):
+                    self.text = str(text)
+
+                def read_text(self, *args, **kwargs):
+                    pid = int(self.text.split("/")[2])
+                    if pid not in chain:
+                        raise FileNotFoundError(self.text)
+                    return self.stat_line(pid, "a b) c", "S", chain[pid])
+                stat_line = staticmethod(lambda pid, comm, state, parent: f"{pid} ({comm}) {state} {parent} {pid} {pid} 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 5555 1048576 200\n")
+            return FakePath
+        mine = os.getpid()
+        with patch.object(adapter, "Path", fake_path({mine: 300, 300: 200, 200: 100, 100: 1})), patch.object(adapter.subprocess, "run", side_effect=AssertionError("/proc is read, not ps")):
+            self.assertTrue(adapter.Plugin.runs_below(200))
+            self.assertTrue(adapter.Plugin.runs_below(100))
+            self.assertFalse(adapter.Plugin.runs_below(5))
+        with patch.object(adapter, "Path", fake_path({mine: 300})):
+            self.assertFalse(adapter.Plugin.runs_below(200), "an unreadable parent ends the walk")
+
+    def test_stop_host_refuses_from_inside_a_conversation_of_its_host_on_linux_too(self):
+        plugin = self.real_time_plugin(allowManagedHost=True, omnigentBin=sys.executable, timeoutSeconds=30)
+        child = self.managed_process(plugin)
+        with patch.object(adapter.Plugin, "runs_below", return_value=True) as below, patch.object(adapter.os, "kill", side_effect=AssertionError("must not signal")):
+            with self.assertRaises(adapter.PluginError) as caught:
+                plugin.stop_host()
+        below.assert_called_once_with(child.pid)
+        self.assertEqual(caught.exception.code, "HOST_RUNS_THIS_COMMAND")
+        self.assertIsNone(child.poll(), "the host was left running")
+        self.assertEqual(plugin.stop_host(), {"stopped": True, "reason": "terminated"}, "from an ordinary terminal it stops")
+
+    def test_stop_host_says_nothing_about_ancestry_when_there_is_no_host_to_stop(self):
+        plugin = self.plugin(allowManagedHost=True, omnigentBin=sys.executable)
+        with patch.object(adapter.Plugin, "runs_below", side_effect=AssertionError("no host, no question")):
+            self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "no-managed-host"})
+            plugin.state_dir.mkdir(parents=True, exist_ok=True)
+            adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": 2 ** 22 + 12345, "server": self.MAC_SERVER})
+            self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "not-running"})
+
+    def test_without_proc_a_running_host_of_this_installation_is_reused_not_started_twice(self):
+        # Without /proc the receipt's pid always read as "not running", and every connect started another host.
+        world = self.mac({4242: self.ps_row(self.MAC_HOST)})
+        plugin = self.mac_plugin({"pid": 4242, "processStart": self.START})
+        with patch.object(adapter.subprocess, "Popen", side_effect=AssertionError("a second host must not be started")):
+            self.assertEqual(plugin.ensure_host(self.MAC_SERVER), "plugin")
+        self.assertEqual([item for item in world.signals if item[1] != 0], [])
+
+    def test_without_proc_no_host_is_searched_for_to_adopt(self):
+        self.mac()
+        plugin = self.plugin(allowManagedHost=True, omnigentBin=sys.executable)
+        # On a Mac there is no /proc to list: that is no host found and none ambiguous, not a refusal.
+        with patch.object(adapter.Path, "iterdir", side_effect=FileNotFoundError("/proc")):
+            self.assertIsNone(plugin.current_owned_host(self.MAC_SERVER))
+        with patch.object(adapter.Path, "iterdir", side_effect=FileNotFoundError("/proc")), patch.object(adapter.Plugin, "has_proc", return_value=True):
+            self.assert_code("HOST_PROCESS_MISMATCH", lambda: plugin.current_owned_host(self.MAC_SERVER))
+
+    # ---- the same, with the real `ps` of this machine ----
+
+    def real_ps_plugin(self, **request):
+        patcher = patch.object(adapter.Plugin, "has_proc", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return self.real_time_plugin(allowManagedHost=True, omnigentBin=sys.executable, timeoutSeconds=30, **request)
+
+    def test_real_ps_describes_this_very_process(self):
+        with patch.object(adapter.Plugin, "has_proc", return_value=False):
+            info = adapter.Plugin.ps_info(os.getpid())
+            identity = adapter.Plugin.process_identity(os.getpid())
+            state = adapter.Plugin.process_state(os.getpid())
+        self.assertEqual(info["uid"], os.getuid())
+        self.assertRegex(info["start"], adapter.Plugin.PS_START.pattern)
+        self.assertIn("python", info["command"].lower())
+        self.assertEqual(identity, {"processStart": info["start"]})
+        self.assertIn(state, ("R", "S"))
+
+    def test_real_ps_proves_stops_and_sees_gone_a_real_host(self):
+        plugin = self.real_ps_plugin()
+        child = self.managed_process(plugin)
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": child.pid, "server": self.MAC_SERVER, **plugin.process_identity(child.pid)})
+        self.assertRegex(json.loads((plugin.state_dir / "host-process.json").read_text())["processStart"], adapter.Plugin.PS_START.pattern)
+        self.assertEqual(plugin.managed_host_pid(self.MAC_SERVER), child.pid, "control: the running host is found")
+        self.assertFalse(adapter.Plugin.process_gone(child.pid))
+        self.assertEqual(plugin.stop_host(), {"stopped": True, "reason": "terminated"})
+        self.assertEqual(child.wait(timeout=5), -signal.SIGTERM)
+        self.assertTrue(adapter.Plugin.process_gone(child.pid))
+        self.assertIsNone(plugin.managed_host_pid(self.MAC_SERVER), "nothing runs under the receipt any more")
+
+    def test_real_ps_a_receipt_that_names_another_start_is_stale_and_a_receipt_without_a_start_proves_nothing(self):
+        plugin = self.real_ps_plugin()
+        child = self.managed_process(plugin)
+        # The receipt claims another start: the process that holds the pid now is not the one the receipt recorded.
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": child.pid, "server": self.MAC_SERVER, "processStart": "Thu Jan 1 00:00:00 1970"})
+        self.assertTrue(plugin.proven_stale_process(plugin.host_process_record()))
+        with patch.object(adapter.os, "kill", wraps=os.kill) as kill:
+            self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "stale-record"})
+        self.assertEqual([call.args[1] for call in kill.call_args_list], [0], "looked at, never signaled")
+        self.assertIsNone(child.poll())
+        # A receipt without any start is not enough to signal a process either.
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": child.pid, "server": self.MAC_SERVER})
+        with patch.object(adapter.os, "kill", wraps=os.kill):
+            self.assert_code("HOST_PROCESS_MISMATCH", plugin.stop_host)
+        self.assertIsNone(child.poll())
+
+    def test_real_ps_calls_a_killed_host_that_was_not_collected_not_running(self):
+        plugin = self.real_ps_plugin()
+        child = self.managed_process(plugin)
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": child.pid, "server": self.MAC_SERVER, **plugin.process_identity(child.pid)})
+        os.kill(child.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and adapter.Plugin.process_state(child.pid) != "Z":
+            time.sleep(0.02)
+        self.assertEqual(adapter.Plugin.process_state(child.pid), "Z", "dead and not collected: nothing here collects it")
+        self.assertTrue(adapter.Plugin.process_gone(child.pid))
+        self.assertIsNone(plugin.managed_host_pid(self.MAC_SERVER))
+        with patch.object(adapter.os, "kill", wraps=os.kill) as kill:
+            self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "not-running"})
+        self.assertNotIn(signal.SIGTERM, [call.args[1] for call in kill.call_args_list])
+
+    def test_real_ps_resume_after_a_restart_replaces_a_stale_receipt_and_starts_one_host(self):
+        binary = self.home / "omnigent"
+        binary.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n"); binary.chmod(0o700)
+        plugin = self.real_time_plugin(server=self.MAC_SERVER, resumeHostId="this-machine", allowManagedHost=True, omnigentBin=str(binary))
+        plugin.state_dir.mkdir(parents=True, exist_ok=True)
+        # A receipt of an earlier boot: the pid it names is this test process now, and its start is not the one recorded.
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": os.getpid(), "server": self.MAC_SERVER, "processStart": "Thu Jan 1 00:00:00 1970"})
+        children, real_popen = [], adapter.subprocess.Popen
+        def launch(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            if "host" in args[0]:  # `ps` runs through Popen too
+                children.append(child)
+            return child
+        def cleanup():
+            for child in children:
+                if child.poll() is None:
+                    child.terminate()
+                child.wait(timeout=5)
+        self.addCleanup(cleanup)
+        with patch.object(adapter.Plugin, "has_proc", return_value=False), patch.object(adapter.subprocess, "Popen", side_effect=launch), \
+                patch.object(adapter.os, "kill", wraps=os.kill) as kill, patch.object(adapter.Path, "iterdir", side_effect=FileNotFoundError("/proc")):
+            first = plugin.resume()
+            second = plugin.resume()
+        self.assertTrue(first["host"]["connected"] and second["host"]["connected"])
+        self.assertEqual(len(children), 1, "one host was started, and the second resume found it by its receipt")
+        self.assertEqual(adapter.read_json(plugin.state_dir / "host-process.json")["pid"], children[0].pid)
+        self.assertRegex(adapter.read_json(plugin.state_dir / "host-process.json")["processStart"], adapter.Plugin.PS_START.pattern)
+        self.assertNotIn(signal.SIGTERM, [call.args[1] for call in kill.call_args_list], "the process that holds the old pid was never signaled")
+
+    CHILD_ASKS = (
+        "import importlib.util, sys, subprocess\n"
+        "spec = importlib.util.spec_from_file_location('asked', sys.argv[1]); asked = importlib.util.module_from_spec(spec); spec.loader.exec_module(asked)\n"
+        "if sys.argv[3] == 'noproc': asked.Plugin.has_proc = staticmethod(lambda: False)\n"
+        "if len(sys.argv) > 4:\n"
+        "    sys.exit(subprocess.run([sys.executable, '-I', '-c', open(sys.argv[4]).read(), *sys.argv[1:4]]).returncode)\n"
+        "print(asked.Plugin.runs_below(int(sys.argv[2])))\n")
+
+    def test_a_real_child_and_grandchild_find_the_test_process_above_them_with_proc_and_with_ps(self):
+        script = self.home / "ask.py"
+        script.write_text(self.CHILD_ASKS)
+        adapter_file = str(ROOT / "src" / "omnigent.py")
+        for mode in ("proc", "noproc"):
+            for levels in (0, 1):
+                with self.subTest(mode=mode, levels=levels):
+                    command = [sys.executable, "-I", "-c", self.CHILD_ASKS, adapter_file, str(os.getpid()), mode, *([str(script)] if levels else [])]
+                    done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(done.stdout.strip().splitlines()[-1:], ["True"], done.stderr)
+        # Some other pid is not above it.
+        done = subprocess.run([sys.executable, "-I", "-c", self.CHILD_ASKS, adapter_file, str(2 ** 22 + 777), "noproc"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.strip(), "False", done.stderr)
+
     def test_dispatch_allows_stop_host_and_still_rejects_other_actions(self):
         with patch.object(adapter.Plugin, "stop_host", return_value={"stopped": False, "reason": "no-managed-host"}) as stop:
             result = adapter.dispatch({"action": "stop_host", "configHome": str(self.config_home), "workspace": str(self.home)},
