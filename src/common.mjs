@@ -6,6 +6,8 @@ import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// What runCommand (installer.mjs) keeps of each output stream, in characters, unless the caller asks for more.
+export const DEFAULT_OUTPUT_LIMIT = 65_536;
 /**
  * Omnigent 0.23.0 keeps its native bridges (codex-native, antigravity-native, ...) below
  * OMNIGENT_DATA_DIR and refuses to use that directory when it is a symlink ("refusing to use

@@ -11,7 +11,7 @@ import { connectWithPassword, readPasswordStdin } from '../src/connect.mjs';
 import { installHost, loadPiSdk } from '../src/web.mjs';
 import { saveJSON } from '../src/common.mjs';
 import { writeAttempt } from '../src/replace.mjs';
-import { installEnv } from './helpers/fake-world.mjs';
+import { installEnv, previousOf } from './helpers/fake-world.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(root, 'bin/cli.mjs');
@@ -280,6 +280,28 @@ test('doctor says why the upgrade is pending and what finishes it, and counts th
   writeAttempt(f.loc.stateDir, { state: 'pending', from: '0.16.0', to: '0.23.0', reason: 'rollback-failed', detail: 'the old copy could not be put back (EACCES)' });
   const text = formatDoctor(await doctor(f.options));
   assert.match(text, /\(rollback-failed\) the old copy could not be put back \(EACCES\) \(run pi-omnigent repair\)/);
+  // After going back the upgrade is on hold until it is asked for again.
+  writeAttempt(f.loc.stateDir, { state: 'pending', from: '0.16.0', to: '0.23.0', reason: 'rollback-requested' });
+  const held = await doctor(f.options);
+  assert.equal(held.checks.omnigent.reason, 'rollback-requested');
+  assert.match(formatDoctor(held), /\(rollback-requested\) \(to install the pinned release again, run pi-omnigent repair --update\)/);
+  assert.deepEqual(held.issues, ['OMNIGENT_UPGRADE_PENDING']);
+});
+
+test('doctor shows the copy a replacement kept as the way back as information, not as a problem', async t => {
+  const f = fixture(t); signedIn(f); await healthyLauncher(f);
+  f.options.dependencies.omnigent = { ...f.options.dependencies.omnigent, version: '0.23.0', path: path.join(f.loc.stateDir, 'bin', 'omnigent') };
+  installEnv(f.loc.stateDir, '0.23.0');
+  assert.equal((await doctor(f.options)).checks.omnigent.previous, undefined, 'nothing kept, nothing said');
+  fs.mkdirSync(previousOf(f.loc.stateDir), { recursive: true });
+  saveJSON(path.join(f.loc.stateDir, 'replace', 'previous.json'), { schema: 1, keptAt: '2026-12-18T10:00:00.000Z', from: '0.16.0', to: '0.23.0', links: [] });
+  const report = await doctor(f.options);
+  const check = report.checks.omnigent;
+  assert.equal(check.status, 'ok');
+  assert.deepEqual(check.previous, { version: '0.16.0', since: '2026-12-18T10:00:00.000Z', until: '2026-12-25T10:00:00.000Z', command: 'pi-omnigent repair --rollback' });
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.issues, [], 'a way back is not a warning');
+  assert.match(formatDoctor(report), /^ok\s+omnigent\s+0\.23\.0 previous 0\.16\.0 kept until a host has connected from the new copy \(pi-omnigent repair --rollback goes back\)$/m);
 });
 
 test('doctor names a damaged managed copy of the pinned version', async t => {

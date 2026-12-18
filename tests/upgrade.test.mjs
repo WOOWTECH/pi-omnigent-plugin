@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   ENV_ESTIMATE_BYTES, SETTLE_MS, UPGRADE_MIN_FREE_BYTES, freeBytes, inspectToolDir, isManaged, lowDisk, managedDamage, managedToolDir, omnigentDrift,
-  pendingUpgrade, readReceipt, replacementDisk, replacementShortage, settleToolIdle, toolInUse,
+  pendingUpgrade, readReceipt, replacementDisk, replacementShortage, settleToolIdle, survivesHostStop, toolInUse,
 } from '../src/upgrade.mjs';
+import { runCommand } from '../src/installer.mjs';
 import { NEW, OLD, installEnv, toolDir } from './helpers/fake-world.mjs';
 import { hasProc, startUnreaped, stateOf, until } from './helpers/unreaped.mjs';
 
@@ -164,28 +166,112 @@ test('a process started through the real path of a linked state directory is fou
   assert.deepEqual(await toolInUse(viaLink, { procRoot }), { inUse: true, known: true, blockers: [{ pid: 40, program: 'bin/python' }], blockerCount: 1 });
 });
 
-test('without /proc it asks pgrep and ps, and an answer it cannot get counts as in use', async t => {
-  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent');
-  const none = path.join(root, 'no-proc');
-  const python = path.join(tool, 'bin', 'python');
-  const calls = [];
-  const answers = table => async (command, args) => { calls.push([command, ...args]); return table[command] ?? { code: 127 }; };
+// ---- no /proc (macOS): the process list is read from ps and compared on the whole command line --------------
 
-  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: answers({ pgrep: { code: 1, stdout: '' } }) }), { inUse: false, known: true });
-  assert.equal(calls[0][0], 'pgrep');
-  assert.equal(calls[0][1], '-f');
-  assert.ok(new RegExp(calls[0][3]).test(`${python} -I host`), 'the pattern anchors on the tool directory');
-  assert.ok(!new RegExp(calls[0][3]).test(`/usr/bin/python3 ${tool}/bin/omnigent`), 'a tool path later in the line does not match');
+const PS = ['-axww', '-o', 'pid=,command='];
+// A `ps` that answers the way the real one does, one "<pid> <command>" line per process, and records how it was asked.
+function psListing(table, asked = []) {
+  return async (command, args, options) => {
+    asked.push({ command, args, options });
+    assert.equal(command, 'ps', 'the process list is the only thing asked for: no pgrep, no pattern');
+    assert.deepEqual(args, PS);
+    return { code: 0, stdout: table.map(([pid, line]) => `${String(pid).padStart(5)} ${line}\n`).join('') };
+  };
+}
 
-  const running = answers({ pgrep: { code: 0, stdout: '300\n' }, ps: { code: 0, stdout: `  300 ${python} -I -B ${tool}/bin/omnigent host\n` } });
-  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: running }), { inUse: true, known: true, blockers: [{ pid: 300, program: 'bin/python', host: true }], blockerCount: 1 });
-  const helperOnly = answers({ pgrep: { code: 0, stdout: '301\n' }, ps: { code: 0, stdout: `  301 ${python} -I -B /pkg/src/omnigent.py\n` } });
-  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: helperOnly }), { inUse: false, known: true });
+test('without /proc the process list comes from ps, and a command counts when its whole line starts with the tool directory', async t => {
+  const root = scratch(t), none = path.join(root, 'no-proc');
+  // A directory that a pattern would read (spaces, brackets, parentheses, plus signs, dots) and that has spaces in it.
+  const state = path.join(root, 'My State (x+y) [1].2');
+  const tool = path.join(state, 'uv', 'tools', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const asked = [];
+  const table = [
+    [1, '/sbin/launchd'],
+    [300, `${python} -I -B ${tool}/bin/omnigent host --no-open --server http://127.0.0.1:1 --token=hunter2`],
+    [301, `${python} -m omnigent.native.claude_runner --workspace=/Users/someone/work`],
+    [302, `${tool}/bin/omnigent sessions list`],
+    [303, `${python} -I -B /Users/First Last/Library/pi-agent/src/omnigent.py`],   // the plugin's helper, from a path with a space
+    [304, `/usr/bin/python3 ${tool}/bin/omnigent host`],                        // argv[0] is not under the tool: not a user of it
+    [305, `${tool}2/bin/python x`],                                              // a sibling that starts with the same text
+    [306, `/usr/bin/grep -r ${tool}/bin/python .`],                              // names the tool, does not run from it
+    [307, `${path.join(state, 'uv', 'tools', 'omnigent-other')}/bin/python`],
+    [process.pid, `${python} the checking process is skipped`],
+  ];
+  const result = await toolInUse(tool, { procRoot: none, run: psListing(table, asked) });
+  assert.deepEqual(result, { inUse: true, known: true, blockers: [
+    { pid: 300, program: 'bin/python', host: true }, { pid: 301, program: 'bin/python' }, { pid: 302, program: 'bin/omnigent' }], blockerCount: 3 });
+  assert.ok(!JSON.stringify(result).includes('hunter2') && !JSON.stringify(result).includes('someone'), 'the command line never leaves the scan');
+  assert.equal(asked.length, 1, 'one listing, not one question per process');
+  assert.ok(asked[0].options.maxOutputChars >= 1024 ** 2, 'the whole table is asked for, not the 64 KiB a command is normally kept to');
 
-  assert.deepEqual(await toolInUse(tool, { procRoot: none }), { inUse: true, known: false }, 'no /proc and no way to ask');
-  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: answers({}) }), { inUse: true, known: false }, 'pgrep missing');
-  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: async () => { throw new Error('boom'); } }), { inUse: true, known: false });
-  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: answers({ pgrep: { code: 0, stdout: '300' }, ps: { code: 1 } }) }), { inUse: true, known: false });
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: psListing(table.filter(([pid]) => pid >= 303 && pid !== process.pid)) }), { inUse: false, known: true });
+  assert.deepEqual(await toolInUse(path.join(root, 'nothing-installed'), { procRoot: none, run: psListing(table) }), { inUse: false, known: true });
+});
+
+test('without /proc a process started through the real path of a linked state directory is found, and the host is told by its own script', async t => {
+  const root = scratch(t), real = path.join(root, 'real dir');
+  fs.mkdirSync(path.join(real, 'uv', 'tools', 'omnigent'), { recursive: true });
+  fs.symlinkSync(real, path.join(root, 'link dir'));
+  const viaLink = path.join(root, 'link dir', 'uv', 'tools', 'omnigent'), realTool = path.join(real, 'uv', 'tools', 'omnigent');
+  const table = [[1, '/sbin/launchd'], [40, `${realTool}/bin/python -I -B ${viaLink}/bin/omnigent host`], [41, `${viaLink}/bin/python -c pass`]];
+  assert.deepEqual(await toolInUse(viaLink, { procRoot: path.join(root, 'no-proc'), run: psListing(table) }), { inUse: true, known: true, blockers: [
+    { pid: 40, program: 'bin/python', host: true }, { pid: 41, program: 'bin/python' }], blockerCount: 2 });
+});
+
+test('without /proc a process list that cannot be trusted counts as in use', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), none = path.join(root, 'no-proc');
+  const answer = value => async () => value;
+  const one = '    1 /sbin/launchd\n';
+  const wide = `    1 ${'x'.repeat(65_536 - 7)}\n`;
+  assert.equal(wide.length, 65_536);
+  for (const [what, run] of [
+    ['no way to ask', undefined],
+    ['ps is not installed', answer({ code: null, error: 'ENOENT', stdout: '', stderr: '' })],
+    ['ps throws', async () => { throw new Error('boom'); }],
+    ['ps fails', answer({ code: 1, stdout: one })],
+    ['ps was ended by a signal', answer({ code: null, signal: 'SIGTERM', stdout: one })],
+    ['ps timed out', answer({ code: null, error: 'TIMEOUT', stdout: one })],
+    ['the output was cut short', answer({ code: 0, truncated: true, stdout: one })],
+    ['a wrapper kept only what a command\'s output is kept to by default', answer({ code: 0, stdout: wide })],
+    ['an empty list', answer({ code: 0, stdout: '' })],
+    ['a list without one process line', answer({ code: 0, stdout: 'usage: ps [-AaCcEefhjlMmrSTvwXx]\n' })],
+    ['an answer that is not text', answer(null)],
+  ]) assert.deepEqual(await toolInUse(tool, { procRoot: none, run }), { inUse: true, known: false }, what);
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: answer({ code: 0, stdout: one }) }), { inUse: false, known: true }, 'control: a plain list is an answer');
+});
+
+test('the pgrep of this machine rejects the pattern the earlier scan built, which is why the scan reads ps itself', t => {
+  const pattern = `^(?:${['/a/uv/tools/omnigent/', '/b/uv/tools/omnigent/'].join('|')})`;
+  const pgrep = spawnSync('pgrep', ['-f', '--', pattern], { encoding: 'utf8' });
+  if (pgrep.error) return t.skip('no pgrep here');
+  const grep = spawnSync('grep', ['-E', '--', pattern], { input: '/a/uv/tools/omnigent/bin/python\n', encoding: 'utf8' });
+  t.diagnostic(`pgrep exit ${pgrep.status}, grep -E exit ${grep.status ?? 'none'}: ${String(pgrep.stderr).trim().slice(0, 120)}`);
+  if (pgrep.status !== 2) return t.skip(`this pgrep takes the pattern (exit ${pgrep.status})`);
+  assert.equal(pgrep.stdout, '', 'an error, not an empty answer: the old scan could only ever end in "cannot tell"');
+});
+
+const hasBash = fs.existsSync('/bin/bash') && !spawnSync('ps', ['-p', String(process.pid), '-o', 'pid='], { stdio: 'ignore' }).error;
+test('with the real ps a process that runs from a tool directory with spaces is found, though the list is far longer than a command\'s default output', { skip: !hasBash && 'needs bash and ps' }, async t => {
+  const root = scratch(t), none = path.join(root, 'no-proc');
+  const tool = path.join(root, 'A State (x+y)', 'uv', 'tools', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const started = [];
+  t.after(() => { for (const child of started) { try { process.kill(child.pid, 'SIGKILL'); } catch { /* gone */ } } });
+  const real = (args = PS) => runCommand('ps', args, { maxOutputChars: 16 * 1024 ** 2 });
+  const listed = async pid => (await runCommand('ps', ['-o', 'pid=', '-p', String(pid)])).code === 0;
+  // A command line that alone fills more than 64 KiB, started first so that the table lists it before the tool's user.
+  const wide = spawn('/bin/bash', ['-c', `exec -a "$(head -c 70000 /dev/zero | tr '\\0' x)" sleep 100`], { stdio: 'ignore' });
+  started.push(wide);
+  await until(() => listed(wide.pid), 'the long command line to be listed');
+  const user = spawn('/bin/bash', ['-c', `echo up; exec -a '${python} -I -B ${tool}/bin/omnigent host' sleep 100`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  started.push(user);
+  await until(async () => (await real()).stdout.includes(`${python} -I -B ${tool}/bin/omnigent host`), 'the user of the tool to be listed');
+  if (user.pid < wide.pid) return t.skip('process numbers wrapped around between the two starts');
+  assert.ok((await real()).stdout.length > 65_536, 'control: the table is longer than what a command\'s output is normally kept to');
+  assert.equal((await runCommand('ps', PS)).truncated, true, 'control: with the default limit the same answer is cut off before the tool\'s user');
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: runCommand }), { inUse: true, known: true, blockers: [{ pid: user.pid, program: 'bin/python', host: true }], blockerCount: 1 });
+  user.kill('SIGKILL');
+  await new Promise(resolve => user.once('exit', resolve));
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: runCommand }), { inUse: false, known: true }, 'a process that ended is not in the list');
 });
 
 test('the real process table of this machine is readable and shows no process from a fresh directory', async t => {
@@ -247,6 +333,112 @@ test('an old copy that cannot be measured is taken as 600 MiB; a bigger one coun
   assert.equal((await replacementDisk(state, { statfs })).needed, 600 * MIB * 2 + UPGRADE_MIN_FREE_BYTES, 'no way to ask');
   assert.equal((await replacementDisk(state, { run: async () => { throw new Error('boom'); }, statfs })).needed, 600 * MIB * 2 + UPGRADE_MIN_FREE_BYTES);
   assert.equal((await replacementDisk(state, { run: du(900 * 1024), statfs })).needed, 900 * MIB * 2 + UPGRADE_MIN_FREE_BYTES);
+});
+
+test('an earlier copy that is still kept is on the disk too until the new one takes its place, and counts', async t => {
+  const root = scratch(t), state = path.join(root, 'state');
+  fs.mkdirSync(managedToolDir(state), { recursive: true });
+  fs.mkdirSync(path.join(state, 'uv', 'tools', 'omnigent.previous'), { recursive: true });
+  const sizes = { 'omnigent': 565 * 1024, 'omnigent.previous': 420 * 1024 };
+  const run = async (command, args) => ({ code: 0, stdout: `${sizes[path.basename(args[1])]}\t${args[1]}\n` });
+  const statfs = () => ({ bavail: 100 * 1024 ** 3, bsize: 1 });
+  const disk = await replacementDisk(state, { run, statfs });
+  assert.equal(disk.keptBytes, 420 * MIB);
+  assert.equal(disk.needed, 565 * MIB + 600 * MIB + 420 * MIB + UPGRADE_MIN_FREE_BYTES);
+  // a kept copy that cannot be measured is taken as 600 MiB, like the live one; none kept adds nothing and says nothing
+  assert.equal((await replacementDisk(state, { run: du(null), statfs })).keptBytes, 600 * MIB);
+  fs.rmSync(path.join(state, 'uv', 'tools', 'omnigent.previous'), { recursive: true });
+  const none = await replacementDisk(state, { run, statfs });
+  assert.equal('keptBytes' in none, false);
+  assert.equal(none.needed, 565 * MIB + 600 * MIB + UPGRADE_MIN_FREE_BYTES);
+});
+
+// ---- what stopping the host does not end ---------------------------------------------------------------------
+
+// What stat says about the parents: /proc/<pid>/stat, "<pid> (<name>) S <ppid> ...".
+function withParents(proc, parents) {
+  for (const [pid, parent] of Object.entries(parents)) fs.writeFileSync(path.join(proc, pid, 'stat'), `${pid} (a (b) c) S ${parent} ${pid} 1 0 -1 4194560 0 0\n`);
+  return proc;
+}
+const hostArgs = (tool, python = path.join(tool, 'bin', 'python')) => [python, '-I', '-B', path.join(tool, 'bin', 'omnigent'), 'host', '--no-open'];
+
+test('stopping the host ends its runners and bridges, not a person\'s own command or a bridge that lives in a scope of its own', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const proc = fakeProc(root, {
+    1: ['/sbin/init'],
+    100: hostArgs(tool), 101: [python, '-m', 'omnigent.runner._entry'], 102: [python, '-m', 'omnigent.native.claude_runner'], 103: [python, '-m', 'omnigent.hooks'],
+    200: [path.join(tool, 'bin', 'omnigent'), 'sessions', 'list'],            // typed by a person
+    300: [python, '-m', 'omnigent.mcp_bridge'],                                  // a native terminal's bridge, in a tmux scope of its own
+  });
+  withParents(proc, { 100: 1, 101: 100, 102: 101, 103: 102, 200: 5000, 300: 1 });
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: proc }), { inUse: true, known: true,
+    blockers: [{ pid: 200, program: 'bin/omnigent' }, { pid: 300, program: 'bin/python' }], blockerCount: 2 });
+  // Only the host and what is below it: with nothing else, the copy is free once the host is stopped.
+  const alone = fakeProc(fs.mkdtempSync(path.join(root, 'p-')), { 1: ['/sbin/init'], 100: hostArgs(tool), 101: [python, '-m', 'omnigent.runner._entry'] });
+  withParents(alone, { 100: 1, 101: 100 });
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: alone }), { inUse: false, known: true });
+  // and with nothing running at all
+  assert.deepEqual(await survivesHostStop(path.join(root, 'nothing'), { procRoot: alone }), { inUse: false, known: true });
+});
+
+test('only the hosts the plugin names are stopped by it: another host, and what runs below it, stays and is named', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const proc = fakeProc(root, { 1: ['/sbin/init'], 100: hostArgs(tool), 101: [python, '-m', 'omnigent.runner._entry'],
+    150: hostArgs(tool), 151: [python, '-m', 'omnigent.runner._entry'] });
+  withParents(proc, { 100: 1, 101: 100, 150: 1, 151: 150 });
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: proc, hostPids: [100] }), { inUse: true, known: true,
+    blockers: [{ pid: 150, program: 'bin/python', host: true }, { pid: 151, program: 'bin/python' }], blockerCount: 2 });
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: proc, hostPids: [100, 150] }), { inUse: false, known: true });
+  assert.equal((await survivesHostStop(tool, { procRoot: proc, hostPids: [] })).blockerCount, 4, 'a receipt that names no host stops none');
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: proc }), { inUse: false, known: true }, 'without the receipt every host counts as the one to be stopped');
+});
+
+test('a process whose parents cannot be followed stays, and so does one whose chain does not end at the host', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const proc = fakeProc(root, { 1: ['/sbin/init'], 100: hostArgs(tool), 101: [python, 'a'], 102: [python, 'b'], 103: [python, 'c'], 104: [python, 'd'] });
+  // 101: below the host. 102: no stat at all. 103: a loop that never reaches it. 104: reaches init first.
+  withParents(proc, { 100: 1, 101: 100, 103: 103, 104: 1 });
+  const found = await survivesHostStop(tool, { procRoot: proc, hostPids: [100] });
+  assert.deepEqual(found.blockers.map(item => item.pid), [102, 103, 104]);
+});
+
+test('a long list below the host does not hide what stays: the scan is not cut at eight', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const table = { 1: ['/sbin/init'], 100: hostArgs(tool) }, parents = { 100: 1 };
+  for (let pid = 101; pid <= 130; pid++) { table[pid] = [python, '-m', 'omnigent.runner._entry']; parents[pid] = 100; }
+  table[900] = [path.join(tool, 'bin', 'omnigent'), 'sessions']; parents[900] = 4000;
+  const proc = withParents(fakeProc(root, table), parents);
+  assert.deepEqual((await toolInUse(tool, { procRoot: proc })).blockers.map(item => item.pid), [100, 101, 102, 103, 104, 105, 106, 107], 'control: the plain scan lists eight');
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: proc, hostPids: [100] }), { inUse: true, known: true, blockers: [{ pid: 900, program: 'bin/omnigent' }], blockerCount: 1 });
+});
+
+test('"cannot tell" is kept as it is, and the scan is the caller\'s to replace', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent');
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: path.join(root, 'no-proc') }), { inUse: true, known: false });
+  const seen = [];
+  const scan = async (directory, options) => { seen.push([directory, options.limit, options.pid]); return { inUse: false, known: true }; };
+  assert.deepEqual(await survivesHostStop(tool, { scan, pid: 5 }), { inUse: false, known: true });
+  assert.deepEqual(seen, [[tool, Infinity, 5]]);
+});
+
+test('without /proc the parents come from one ps table, and a host below init is told by its own script', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const commands = [[1, '/sbin/launchd'], [100, hostArgs(tool).join(' ')], [101, `${python} -m omnigent.runner._entry`], [200, `${tool}/bin/omnigent sessions list`], [300, `${python} -m omnigent.mcp_bridge`]];
+  const parents = { 100: 1, 101: 100, 200: 7, 300: 1 };
+  const asked = [];
+  const run = async (command, args, options) => {
+    asked.push(args.join(' '));
+    if (args.join(' ') === PS.join(' ')) return psListing(commands)(command, args, options);
+    assert.deepEqual(args, ['-axww', '-o', 'pid=,ppid=']);
+    return { code: 0, stdout: Object.entries(parents).map(([pid, parent]) => `${String(pid).padStart(5)} ${String(parent).padStart(5)}\n`).join('') };
+  };
+  const found = await survivesHostStop(tool, { procRoot: path.join(root, 'no-proc'), run, hostPids: [100] });
+  assert.deepEqual(found, { inUse: true, known: true, blockers: [{ pid: 200, program: 'bin/omnigent' }, { pid: 300, program: 'bin/python' }], blockerCount: 2 });
+  assert.deepEqual(asked, [PS.join(' '), '-axww -o pid=,ppid=']);
+  // a parent table that cannot be read places nothing: everything that runs, stays
+  const blind = await survivesHostStop(tool, { procRoot: path.join(root, 'no-proc'), hostPids: [100],
+    run: async (command, args, options) => args.includes('pid=,ppid=') ? { code: 1, stdout: '' } : psListing(commands)(command, args, options) });
+  assert.deepEqual(blind.blockers.map(item => item.pid), [101, 200, 300], 'the host itself is still the host, what is below it cannot be placed and stays');
 });
 
 // ---- what the plugin's own copy looks like on disk ---------------------------------------------

@@ -12,6 +12,7 @@ export const toolDir = state => path.join(state, 'uv', 'tools', 'omnigent');
 export const launcher = (state, name = 'omnigent') => path.join(state, 'bin', name);
 export const asideOf = state => path.join(state, 'uv', 'tools', 'omnigent.aside');
 export const discardOf = state => path.join(state, 'uv', 'tools', 'omnigent.discard');
+export const previousOf = state => path.join(state, 'uv', 'tools', 'omnigent.previous');
 const site = state => path.join(toolDir(state), 'lib', 'python3.12', 'site-packages');
 
 /** What a copy of `version` has on disk. `damaged` removes or breaks the metadata the guard reads. */
@@ -134,5 +135,7 @@ export function standInUv(state, plan = {}) {
 export function worldOptions(state, uv, over = {}) {
   return { stateDir: state, home: path.join(state, 'home'), env: { PATH: '/stand-in', SAFE: 'preserved' }, platform: 'linux', arch: 'x64',
     discover: discoverFrom(state), maintenance: guardFrom(state), run: uv.run,
-    inUse: async () => ({ inUse: false, known: true }), diskLow: async () => false, ...over };
+    inUse: async () => ({ inUse: false, known: true }), diskLow: async () => false,
+    // The stand-in copy has no Python to import with; tests/replace-uv.test.mjs runs the real check against the real uv.
+    smoke: async () => ({ ok: true }), ...over };
 }

@@ -6,8 +6,9 @@ import path from 'node:path';
 import { initialize, verify, status, prepare, disconnect, catalog } from '../src/runtime.mjs';
 import { normalizeServer, saveJSON, locked } from '../src/common.mjs';
 import * as runtime from '../src/runtime.mjs';
-import { writeAttempt } from '../src/replace.mjs';
-import { installEnv } from './helpers/fake-world.mjs';
+import { keepAside, keptReplacement, readAttempt, replacementInProgress, setAside, writeAttempt } from '../src/replace.mjs';
+import { NEW, OLD, discoverFrom, guardFrom, installEnv, markerOf, previousOf, standInUv, toolDir, worldOptions, working } from './helpers/fake-world.mjs';
+import { installDependencies } from '../src/installer.mjs';
 
 function fixture(t, failed) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-omnigent-test-'));
@@ -548,9 +549,12 @@ function managedFixture(t, version = '0.16.0') {
       ...found, omnigent: { available: true, path: managedBin, python, version: '0.23.0' } },
     stop: { ok: true, data: { stopped: true, reason: 'terminated' } },
     diskLow: () => false,
+    // What would still run from the copy once the host is stopped: nothing, unless a test says otherwise.
+    survivors: async () => ({ inUse: false, known: true }), scans: [],
   };
   managed.options = (extra = {}) => ({
     loc: ctx.loc, server: ctx.server, discover: async () => found, diskLow: () => managed.diskLow(),
+    survivors: async (toolDir, scan) => { managed.scans.push({ toolDir, ...scan, run: typeof scan.run }); return managed.survivors(toolDir, scan); },
     callAdapter: async input => {
       events.push(`adapter:${input.action}`);
       return input.action === 'stop_host' ? managed.stop : adapter(input);
@@ -770,6 +774,7 @@ async function signedIn(t, over = {}) {
     return { ok: true, data: { server: 'https://omni.test', workspace: ctx.loc.home, host: { id: hostId, connected: true } } };
   };
   const options = (extra = {}) => ({ loc: ctx.loc, server: 'https://omni.test', discover: async () => ctx.found, callAdapter: adapter, diskLow: async () => false,
+    survivors: async (toolDir, scan) => { ctx.scans.push({ toolDir, ...scan, run: typeof scan.run }); return ctx.survivors(toolDir, scan); },
     install: async settings => { calls.push(`install:update=${settings.update}:hostStopped=${settings.hostStopped}`); return ctx.replacement; }, ...over, ...extra });
   // log in once, the way the Settings page does, so the receipts exist
   const logged = await runtime.initialize({ ...options(), username: 'synthetic', password: 'synthetic-only', install: async () => ({ ...ctx.found, ok: true, changed: false, installed: [], issues: [], warnings: [] }) });
@@ -888,4 +893,351 @@ test('install-dependencies takes the same lock as every other operation', async 
   assert.equal(during.busy, true);
   assert.equal(during.error.code, 'OPERATION_BUSY');
   assert.equal(installed.length, 1, 'nothing was installed beside another operation');
+});
+
+// ---- what stopping the host does not end, and a command that runs inside the host's own conversation ----
+
+const survivor = (pid, program, host = false) => ({ pid, program, ...(host ? { host: true } : {}) });
+
+test('repair --update scans once before it stops anything, and refuses with nothing stopped when something besides the host would keep the copy in use', async t => {
+  const ctx = managedFixture(t);
+  saveJSON(path.join(ctx.loc.stateDir, 'host-process.json'), { pid: 4242, server: 'https://omni.test' });
+  ctx.survivors = async () => ({ inUse: true, known: true, blockers: [survivor(900, 'bin/omnigent'), survivor(901, 'bin/python')], blockerCount: 2 });
+  const result = await runtime.repair(ctx.options({ update: true }));
+  assert.equal(result.ok, false);
+  assert.equal(result.phase, 'error');
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.match(result.issue.details[0], /processes still run from it: pid 900 \(bin\/omnigent\), pid 901 \(bin\/python\)/);
+  assert.match(result.issue.details[0], /Run it in an ordinary terminal/, 'it says where to run the command');
+  assert.deepEqual(ctx.events, [], 'neither the host was stopped nor anything installed');
+  assert.equal(ctx.scans.length, 1, 'one scan, before the stop');
+  assert.equal(ctx.scans[0].toolDir, path.join(ctx.loc.stateDir, 'uv', 'tools', 'omnigent'));
+  assert.deepEqual(ctx.scans[0].hostPids, [4242], 'the plugin\'s own host is the one the receipt names');
+  assert.equal(ctx.scans[0].run, 'function');
+  assert.equal(stateOnDisk(ctx).phase, 'error', 'the refusal is in the state, like the one for lack of disk');
+});
+
+test('a scan that cannot tell, or that fails, refuses as well: a host is not stopped for a copy that may stay in use', async t => {
+  for (const survivors of [async () => ({ inUse: true, known: false }), async () => { throw new Error('boom'); }]) {
+    const ctx = managedFixture(t);
+    ctx.survivors = survivors;
+    const result = await runtime.repair(ctx.options({ update: true }));
+    assert.equal(result.ok, false);
+    assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+    assert.match(result.issue.details[0], /could not be checked whether processes still run from it/);
+    assert.deepEqual(ctx.events, []);
+  }
+});
+
+test('with nothing else running from the copy, repair --update goes on exactly as before, and the scan costs no other call', async t => {
+  const ctx = managedFixture(t);
+  const result = await runtime.repair(ctx.options({ update: true }));
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(ctx.events.slice(0, 3), ['adapter:stop_host', 'install:update=true', 'adapter:status']);
+  assert.equal(ctx.scans.length, 1);
+  assert.equal(ctx.scans[0].hostPids.length, 0, 'no receipt, no pid to leave out');
+});
+
+test('a plain repair, an image Omnigent and a copy that is not the plugin\'s are never scanned: nothing is stopped there', async t => {
+  const plain = managedFixture(t);
+  await runtime.repair(plain.options());
+  assert.equal(plain.scans.length, 0);
+  const foreign = managedFixture(t);
+  foreign.found.omnigent = { ...foreign.found.omnigent, path: '/usr/local/bin/omnigent' };
+  await runtime.repair(foreign.options({ update: true }));
+  assert.equal(foreign.scans.length, 0);
+});
+
+test('a command that runs inside a conversation of the host is refused, with the way to run it, and the host is still running', async t => {
+  const ctx = managedFixture(t);
+  ctx.stop = { ok: false, error: { code: 'HOST_RUNS_THIS_COMMAND', message: 'x' } };
+  const result = await runtime.repair(ctx.options({ update: true }));
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.match(result.issue.details[0], /started inside a conversation that runs on the plugin's own host/);
+  assert.match(result.issue.details[0], /in an ordinary terminal window instead/);
+  assert.match(result.issue.message, /一般的終端機視窗/, 'the message is the Traditional Chinese text');
+  assert.deepEqual(ctx.events, ['adapter:stop_host'], 'only the adapter was asked, and it stopped nothing; no install, no restart');
+});
+
+// ---- the copy that was replaced is kept until a host has connected from the new one ----
+
+const KEPT_AT = Date.parse('2026-12-18T10:00:00Z');
+// The state after a replacement was accepted: the new copy is live and the old one is kept as the way back.
+async function keptWorld(ctx, keptAt = KEPT_AT) {
+  const state = ctx.loc.stateDir;
+  installEnv(state, OLD);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  assert.deepEqual(await keepAside(state, { now: () => keptAt }), { ok: true });
+  return state;
+}
+const hostOf = manager => ({ id: 'host-1', connected: true, ...(manager ? { manager } : {}) });
+const stateOnDisk = ctx => JSON.parse(fs.readFileSync(path.join(ctx.loc.stateDir, 'state.json'), 'utf8'));
+
+test('a host of the plugin that connects releases the kept copy, once, and only that host does', async t => {
+  for (const [manager, released] of [['plugin', true], ['kit', false], [undefined, false]]) {
+    const ctx = managedFixture(t, NEW);
+    const state = await keptWorld(ctx);
+    const options = ctx.options({ username: 'u', password: 'synthetic-only', callAdapter: async input => input.action === 'connect'
+      ? { ok: true, data: { server: 'https://omni.test', host: hostOf(manager) } } : { ok: true, data: { server: 'https://omni.test', host: hostOf(manager), engines: {} } } });
+    const result = await runtime.initialize(options);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(keptReplacement(state) === null, released, String(manager));
+    assert.equal(fs.existsSync(previousOf(state)), !released, String(manager));
+  }
+});
+
+test('a host that does not come up from the new copy keeps the old one, and the error says how to go back to it', async t => {
+  const ctx = managedFixture(t, NEW);
+  const state = await keptWorld(ctx);
+  const options = ctx.options({ username: 'u', password: 'synthetic-only',
+    callAdapter: async input => ({ ok: false, error: { code: 'HOST_START_FAILED', message: 'the host did not start', details: ['it exited'] } }) });
+  const result = await runtime.initialize(options);
+  assert.equal(result.ok, false);
+  assert.equal(result.phase, 'error');
+  assert.deepEqual(result.error.details, ['it exited', `Omnigent ${NEW} replaced ${OLD}, and that copy is kept. If the new one is the cause, pi-omnigent repair --rollback puts it back.`]);
+  assert.equal(stateOnDisk(ctx).issue.details.at(-1), result.error.details.at(-1), 'the page sees it too');
+  assert.equal(keptReplacement(state)?.from, OLD, 'nothing was released');
+  // A login problem is not the new copy's fault, and says nothing about going back
+  const login = await runtime.initialize(ctx.options({ username: 'u', password: 'synthetic-only',
+    callAdapter: async () => ({ ok: false, error: { code: 'NEEDS_LOGIN', message: 'sign in' } }) }));
+  assert.equal(login.error.details, undefined);
+  // and with nothing kept there is nothing to say
+  const bare = managedFixture(t, NEW);
+  const quiet = await runtime.initialize(bare.options({ username: 'u', password: 'synthetic-only',
+    callAdapter: async () => ({ ok: false, error: { code: 'HOST_START_FAILED', message: 'x' } }) }));
+  assert.equal(quiet.error.details, undefined);
+});
+
+test('a host that is started again from the receipts releases the kept copy too, when it is the plugin\'s', async t => {
+  const ctx = await signedIn(t);
+  const state = await keptWorld(ctx);
+  const lifecycle = { active: true, registered: true };
+  const resumeAs = async manager => {
+    ctx.answers.resume = { ok: true, data: { server: 'https://omni.test', host: hostOf(manager) } };
+    const result = await runtime.resumeAuthorizedHost(ctx.options({ lifecycle, discover: discoverFrom(state) }));
+    assert.equal(result.resumed, true, JSON.stringify(result));
+  };
+  await resumeAs('kit');
+  await resumeAs(undefined);
+  assert.deepEqual(ctx.calls, ['adapter:resume:host-1:true', 'adapter:resume:host-1:true']);
+  assert.equal(keptReplacement(state)?.from, OLD, 'a host the kit runs is not started from this copy: nothing is released');
+  await resumeAs('plugin');
+  assert.equal(keptReplacement(state), null);
+  assert.equal(fs.existsSync(previousOf(state)), false);
+});
+
+test('a host that cannot be started again from the receipts keeps the kept copy and names the way back', async t => {
+  const ctx = await signedIn(t);
+  const state = await keptWorld(ctx);
+  ctx.answers.resume = { ok: false, error: { code: 'HOST_PROCESS_MISSING', message: 'x' } };
+  const result = await runtime.resumeAuthorizedHost(ctx.options({ lifecycle: { active: true, registered: true }, discover: discoverFrom(state) }));
+  assert.equal(result.ok, false);
+  assert.equal(result.error.details.at(-1), `Omnigent ${NEW} replaced ${OLD}, and that copy is kept. If the new one is the cause, pi-omnigent repair --rollback puts it back.`);
+  assert.equal(keptReplacement(state)?.from, OLD);
+});
+
+test('status shows the kept copy, what replaced it, since when and until when at the latest, and the command that goes back', async t => {
+  const ctx = managedFixture(t, NEW);
+  assert.equal('previousOmnigent' in await status(ctx.options()), false);
+  await keptWorld(ctx);
+  const view = await status(ctx.options());
+  assert.deepEqual(view.previousOmnigent, { version: OLD, replacedBy: NEW, since: '2026-12-18T10:00:00.000Z', until: '2026-12-25T10:00:00.000Z', command: 'pi-omnigent repair --rollback' });
+  assert.equal('issue' in view, false, 'a way back is not an issue');
+});
+
+// ---- pi-omnigent repair --rollback ----
+
+// Signed in, with the old copy kept and the new one live (as after `repair --update`). Nothing outside the host
+// runs from the copy unless a test says so; the old copy passes the plugin's guard.
+async function rollbackWorld(t) {
+  const ctx = await signedIn(t);
+  const state = await keptWorld(ctx);
+  ctx.state = state;
+  ctx.idle = async () => ({ inUse: false, known: true });
+  ctx.rollbackOptions = (extra = {}) => ctx.options({ discover: discoverFrom(state), guard: guardFrom(state), settle: (...args) => ctx.idle(...args), ...extra });
+  return ctx;
+}
+
+test('rollback with no kept copy changes nothing, and says there is nothing to go back to', async t => {
+  const ctx = await signedIn(t);
+  installEnv(ctx.loc.stateDir, NEW);
+  const result = await runtime.rollback(ctx.options({ discover: discoverFrom(ctx.loc.stateDir) }));
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'ROLLBACK_UNAVAILABLE');
+  assert.equal(result.issue.action, null);
+  assert.match(result.issue.hints.en, /There is no earlier Omnigent copy to go back to\./);
+  assert.deepEqual(ctx.calls, [], 'nothing was asked of the adapter, nothing stopped');
+  assert.equal(markerOf(toolDir(ctx.loc.stateDir)), NEW);
+  assert.equal(readAttempt(ctx.loc.stateDir), null);
+});
+
+test('rollback stops the host, puts the kept copy back, checks it, starts the host again, and holds the newer release back', async t => {
+  const ctx = await rollbackWorld(t);
+  const result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.rolledBack, { from: NEW, to: OLD });
+  assert.equal(result.version, OLD);
+  assert.equal(result.hostRestarted, true);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host', 'adapter:resume:host-1:true']);
+  assert.deepEqual(working(ctx.state), { resolves: true, version: OLD });
+  assert.equal(keptReplacement(ctx.state), null, 'nothing is kept after going back');
+  assert.equal(replacementInProgress(ctx.state), false);
+  assert.equal(result.upgrade.reason, 'rollback-requested');
+  assert.equal(result.upgrade.command, 'pi-omnigent repair --update');
+  assert.match(result.upgrade.hints.en, /put back at your request/);
+  const record = readAttempt(ctx.state);
+  assert.deepEqual([record.state, record.from, record.to, record.reason], ['pending', OLD, NEW, 'rollback-requested']);
+  assert.equal(ctx.scans.length, 1, 'the scan before the stop is the same as the update\'s');
+  assert.equal(stateOnDisk(ctx).phase, 'needs-verification', 'the old host is back, the page is not stuck in an error');
+  // and the page says so afterwards
+  const view = await status(ctx.options({ discover: discoverFrom(ctx.state) }));
+  assert.equal(view.upgrade.reason, 'rollback-requested');
+  assert.equal('previousOmnigent' in view, false);
+});
+
+test('after going back the newer release is installed again only by repair --update', async t => {
+  const ctx = await rollbackWorld(t);
+  assert.equal((await runtime.rollback(ctx.rollbackOptions())).ok, true);
+  const uv = standInUv(ctx.state);
+  const plain = await installDependencies(worldOptions(ctx.state, uv));
+  assert.equal(plain.upgrade.reason, 'rollback-requested', 'the start of Pi Web does not take it back');
+  assert.equal(markerOf(toolDir(ctx.state)), OLD);
+  assert.equal(uv.calls.length, 0, 'not even a download');
+  const asked = await installDependencies({ ...worldOptions(ctx.state, standInUv(ctx.state)), update: true });
+  assert.equal(asked.upgrade?.state, 'applied', JSON.stringify(asked.upgrade));
+  assert.equal(markerOf(toolDir(ctx.state)), NEW);
+  assert.equal(readAttempt(ctx.state), null, 'the hold ends with the update');
+});
+
+test('rollback refuses with nothing stopped when something besides the host would keep the copy in use', async t => {
+  const ctx = await rollbackWorld(t);
+  ctx.survivors = async () => ({ inUse: true, known: true, blockers: [survivor(900, 'bin/omnigent')], blockerCount: 1 });
+  const result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.match(result.issue.details[0], new RegExp(`^Omnigent ${NEW} is still installed and working\\. ${OLD} was not put back because processes still run from it: pid 900 \\(bin/omnigent\\)`));
+  assert.match(result.issue.details[0], /run pi-omnigent repair --rollback, which stops the plugin's own host first\. Run it in an ordinary terminal/);
+  assert.match(result.issue.hints.en, /pi-omnigent repair --rollback/);
+  assert.deepEqual(ctx.calls, []);
+  assert.equal(keptReplacement(ctx.state)?.from, OLD);
+  assert.equal(markerOf(toolDir(ctx.state)), NEW);
+  assert.equal(readAttempt(ctx.state), null);
+});
+
+test('rollback from inside a conversation of the host is refused with the way to run it, and nothing is changed', async t => {
+  const ctx = await rollbackWorld(t);
+  ctx.answers.stop_host = { ok: false, error: { code: 'HOST_RUNS_THIS_COMMAND', message: 'x' } };
+  const result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.match(result.issue.details[0], /started inside a conversation that runs on the plugin's own host/);
+  assert.match(result.issue.details[0], /Run pi-omnigent repair --rollback in an ordinary terminal window instead/);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host']);
+  assert.equal(keptReplacement(ctx.state)?.from, OLD);
+  assert.equal(markerOf(toolDir(ctx.state)), NEW);
+});
+
+test('a host that will not stop leaves rollback refused, with the same words as the update', async t => {
+  const ctx = await rollbackWorld(t);
+  ctx.answers.stop_host = { ok: false, error: { code: 'HOST_STOP_TIMEOUT', message: 'still running' } };
+  const result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'HOST_STOP_TIMEOUT');
+  assert.match(result.issue.details[0], /may still stop by itself\. If it does, start it again with: pi-omnigent repair$/);
+  assert.equal(keptReplacement(ctx.state)?.from, OLD);
+});
+
+test('something that still runs from the copy after the host stopped: the host is started again, the copy stays, the answer says what runs', async t => {
+  const ctx = await rollbackWorld(t);
+  // the host that is started again is the plugin's own: its connecting does not use up the way back that was asked for
+  ctx.answers.resume = { ok: true, data: { server: 'https://omni.test', host: hostOf('plugin') } };
+  ctx.idle = async (toolDirectory, scan) => { ctx.settled = scan; return { inUse: true, known: true, blockers: [survivor(77, 'bin/python')], blockerCount: 1 }; };
+  const result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, false);
+  assert.equal(result.hostRestarted, true);
+  assert.equal(ctx.settled.waitForHost, true, 'it waits for the host that was just stopped to leave');
+  assert.deepEqual(ctx.calls, ['adapter:stop_host', 'adapter:resume:host-1:true']);
+  assert.match(result.issue.details[0], /was not put back because processes still run from it: pid 77 \(bin\/python\)/);
+  assert.equal(keptReplacement(ctx.state)?.from, OLD);
+  assert.equal(markerOf(toolDir(ctx.state)), NEW);
+});
+
+test('a swap that fails starts the host again from the copy that is live, and says the old copy is kept', async t => {
+  const ctx = await rollbackWorld(t);
+  ctx.answers.resume = { ok: true, data: { server: 'https://omni.test', host: hostOf('plugin') } };
+  const result = await runtime.rollback(ctx.rollbackOptions({ restore: async () => ({ ok: false, detail: 'the earlier copy could not be moved back (EACCES); nothing was changed' }) }));
+  assert.equal(result.ok, false);
+  assert.equal(result.hostRestarted, true);
+  assert.equal(keptReplacement(ctx.state)?.from, OLD, 'the host that was started again did not release the copy that rollback is about');
+  assert.deepEqual(ctx.calls, ['adapter:stop_host', 'adapter:resume:host-1:true']);
+  assert.match(result.issue.details[0], /^Omnigent 0\.23\.0 is still installed and working\. 0\.16\.0 could not be put back \(the earlier copy could not be moved back \(EACCES\); nothing was changed\)\. Run pi-omnigent repair --rollback to try again/);
+  assert.equal(readAttempt(ctx.state), null, 'nothing was put on hold: nothing changed');
+});
+
+test('a copy that is back but that the plugin\'s guard refuses is reported, and the host is not started from it', async t => {
+  const ctx = await rollbackWorld(t);
+  const result = await runtime.rollback(ctx.rollbackOptions({ guard: async () => ({ ok: false, reason: 'os-error-enoent' }) }));
+  assert.equal(result.ok, false);
+  assert.equal(result.phase, 'error');
+  assert.deepEqual(result.rolledBack, { from: NEW, to: OLD });
+  assert.equal(result.issue.code, 'MAINTENANCE_PRESERVATION_REQUIRED');
+  assert.match(result.issue.details.at(-1), new RegExp(`^Omnigent ${OLD} is back, but it cannot be used as it is and the host was not started again\\. `));
+  assert.deepEqual(ctx.calls, ['adapter:stop_host'], 'no host from a copy that is not accepted');
+  assert.equal(working(ctx.state).version, OLD);
+  assert.equal(stateOnDisk(ctx).issue.code, 'MAINTENANCE_PRESERVATION_REQUIRED');
+});
+
+test('a copy that is back but does not answer is a missing Omnigent, and no host is started from it', async t => {
+  const ctx = await rollbackWorld(t);
+  const live = discoverFrom(ctx.state);
+  let asked = 0;
+  const result = await runtime.rollback(ctx.rollbackOptions({ discover: async (...args) => ++asked === 1 ? live(...args) : { ...(await live(...args)), omnigent: { available: false, path: null } } }));
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'MISSING_OMNIGENT');
+  assert.deepEqual(Object.keys(result.issue).sort(), ['code', 'details', 'message'], 'the state keeps the issue as every other one is kept');
+  assert.match(result.issue.details.at(-1), /^Omnigent 0\.16\.0 is back, but it cannot be used as it is and the host was not started again\./);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host']);
+  assert.equal(readAttempt(ctx.state).reason, 'rollback-requested');
+});
+
+test('a host that cannot be started again after rollback is said to be stopped, with what starts it', async t => {
+  const ctx = await rollbackWorld(t);
+  ctx.answers.resume = { ok: false, error: { code: 'SERVER_UNREACHABLE' } };
+  const result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, true, 'the copy is back and checked');
+  assert.equal(result.hostRestarted, false);
+  assert.equal(result.detail, 'The plugin\'s Omnigent host was stopped for the update and is not running. Start it again with: pi-omnigent repair');
+});
+
+test('without a host of the plugin (a copy that nobody runs) rollback only swaps the copies and starts nothing', async t => {
+  const ctx = await rollbackWorld(t);
+  ctx.answers.stop_host = { ok: true, data: { stopped: false, reason: 'no-managed-host' } };
+  const result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, true);
+  assert.equal('hostRestarted' in result, false);
+  assert.deepEqual(ctx.calls, ['adapter:stop_host']);
+  assert.equal(working(ctx.state).version, OLD);
+});
+
+test('a replacement that was interrupted is finished by repair first: rollback refuses while one is waiting', async t => {
+  const ctx = await rollbackWorld(t);
+  fs.mkdirSync(path.join(ctx.state, 'uv', 'tools', 'omnigent.aside'), { recursive: true });
+  const result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.match(result.issue.details[0], /Omnigent is being replaced/);
+  assert.match(result.issue.details[0], /run pi-omnigent repair, which puts the old copy back or finishes the check/);
+  assert.deepEqual(ctx.calls, []);
+  assert.equal(keptReplacement(ctx.state)?.from, OLD);
+});
+
+test('rollback takes the lock every operation takes', async t => {
+  const ctx = await rollbackWorld(t);
+  const during = await locked(path.join(ctx.loc.stateDir, 'initialize.lock'), () => runtime.rollback(ctx.rollbackOptions()));
+  assert.equal(during.busy, true);
+  assert.equal(during.error.code, 'OPERATION_BUSY');
+  assert.deepEqual(ctx.calls, []);
+  assert.equal(keptReplacement(ctx.state)?.from, OLD);
 });

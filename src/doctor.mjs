@@ -10,12 +10,13 @@ const REGISTRATION = { 'native-plugin-disabled': 'PACKAGE_DISABLED', 'package-re
 const SOFT_ISSUES = new Set(['INCOMPLETE_CHAT_VERIFICATION']);
 const HINTS = { REAL_WEB_STALE: 'run pi-omnigent doctor --fix', LOGIN_REQUIRED: 'sign in from Settings → Omnigent',
   LAUNCHER_NOT_INSTALLED: 'run pi-omnigent install-host', VERIFICATION_INCOMPLETE: 'verify each engine from Settings → Omnigent',
-  OMNIGENT_UPGRADE_PENDING: 'run pi-omnigent repair --update when running conversations may end',
+  OMNIGENT_UPGRADE_PENDING: 'run pi-omnigent repair --update in an ordinary terminal when running conversations may end',
   DATA_DIR_UNSAFE: 'point OMNIGENT_DATA_DIR at a real directory you own, then run pi-omnigent repair' };
 // What to do first, by the reason an upgrade is pending (the command that finishes it follows).
 const UPGRADE_LEAD = { 'in-use': 'when running conversations may end, run', 'low-disk': 'free some disk space, then run',
   'download-failed': 'check the network and the package index, then run', 'verify-failed': 'to try again, run', 'rolled-back': 'to try again, run',
-  'newer-installed': 'to install the pinned release anyway (running conversations end), run' };
+  'newer-installed': 'to install the pinned release anyway (running conversations end), run',
+  'rollback-requested': 'to install the pinned release again, run' };
 // Package sources are paths or git/npm specs; never echo URL credentials.
 const redact = source => typeof source === 'string' ? source.replace(/\/\/[^/@\s]*@/, '//***@') : null;
 
@@ -50,7 +51,11 @@ function hostCheck(current) {
 // serving until `pi-omnigent repair --update` (status.upgrade; see upgrade.mjs).
 function omnigentCheck(current) {
   if (!current) return check('skip', null, { reason: 'status-unavailable' });
-  const details = { version: current.omnigentVersion || null };
+  // The copy a replacement kept as the way back is information, not a problem: it ends when a host has connected from the new one.
+  const kept = current.previousOmnigent;
+  const details = { version: current.omnigentVersion || null,
+    ...(kept ? { previous: { version: kept.version ?? null, ...(typeof kept.since === 'string' ? { since: kept.since } : {}),
+      ...(typeof kept.until === 'string' ? { until: kept.until } : {}), command: kept.command } } : {}) };
   const upgrade = current.upgrade;
   // Why it is pending and what finishes it come from status (src/upgrade-text.mjs): the hint shown is that command.
   return upgrade ? check('warn', 'OMNIGENT_UPGRADE_PENDING', { ...details, wanted: upgrade.to,
@@ -138,7 +143,7 @@ function summary(name, item) {
   if (name === 'omnigent') return [item.version, item.wanted && `-> ${item.wanted}`, (item.reason || item.damage) && `(${[item.reason, item.damage].filter(Boolean).join(', ')})`,
     item.blockers?.length && `running: ${item.blockers.slice(0, 3).map(entry => `pid ${entry.pid}${entry.host ? ' host' : ''} ${entry.program}`).join(', ')}${item.blockers.length > 3 ? ', ...' : ''}`,
     Number.isFinite(item.free) && `free ${Math.floor(item.free / 1048576)} MiB, needed ${Math.ceil(item.needed / 1048576)} MiB`,
-    item.detail].filter(Boolean).join(' ');
+    item.detail, item.previous && `previous ${item.previous.version ?? '?'} kept until a host has connected from the new copy (${item.previous.command} goes back)`].filter(Boolean).join(' ');
   if (name === 'dataDir') return [item.path, item.linked && `(link ${item.configured})`, item.reason].filter(Boolean).join(' ');
   if (name === 'login') return [item.phase, item.server].filter(Boolean).join(' ');
   return [item.state, item.adapter].filter(Boolean).join(' ');

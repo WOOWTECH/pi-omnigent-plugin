@@ -27,12 +27,21 @@ const CASES = [
   ['rolled-back', { reason: 'rolled-back', detail: "Failed to download 'omnigent==0.23.0': HTTP status client error (404 Not Found)" }],
   ['rollback-failed', { reason: 'rollback-failed', detail: 'the old copy could not be put back (EACCES)' }],
   ['replacing', { reason: 'replacing' }],
+  ['replacing, going back', { reason: 'replacing', back: true }],
+  ['back-failed', { reason: 'back-failed', back: true, detail: 'the earlier copy could not be moved back (EACCES); nothing was changed' }],
+  ['rollback-requested', { reason: 'rollback-requested' }],
+  ['own-conversation', { reason: 'own-conversation' }],
+  ['own-conversation, going back', { reason: 'own-conversation', back: true }],
+  ['in-use, going back', { reason: 'in-use', back: true, blockers: blockers(3), blockerCount: 3 }],
+  ['in-use, going back, unknown', { reason: 'in-use', back: true, known: false }],
+  ['in-use, going back, a long list', { reason: 'in-use', back: true, damage: 'missing-core-distribution', blockers: blockers(8, 'x'.repeat(120)), blockerCount: 40 }],
+  ['own-conversation with damage', { reason: 'own-conversation', damage: 'unreadable-distribution' }],
   ['everything at once', { reason: 'download-failed', detail: 'x'.repeat(300), damage: 'unreadable-distribution', blockers: blockers(8), blockerCount: 40 }],
   ['in-use with damage and a long list', { reason: 'in-use', damage: 'missing-core-distribution', blockers: blockers(8, 'x'.repeat(120)), blockerCount: 40 }],
 ];
 
 test('every pending reason has a text in the three languages that fits the Settings page and names the command', () => {
-  assert.deepEqual([...UPGRADE_REASONS].sort(), ['download-failed', 'in-use', 'low-disk', 'newer-installed', 'replacing', 'rollback-failed', 'rolled-back', 'verify-failed']);
+  assert.deepEqual([...UPGRADE_REASONS].sort(), ['back-failed', 'download-failed', 'in-use', 'low-disk', 'newer-installed', 'own-conversation', 'replacing', 'rollback-failed', 'rollback-requested', 'rolled-back', 'verify-failed']);
   for (const [name, input] of CASES) {
     const notice = upgradeNotice({ ...base, ...input });
     assert.deepEqual(Object.keys(notice.hints), ['en', 'zh-TW', 'zh-CN'], name);
@@ -44,7 +53,8 @@ test('every pending reason has a text in the three languages that fits the Setti
       assert.ok(!/[\x00-\x08\x0b-\x1f\x7f]/.test(text), `${name}/${language}: no control characters`);
     }
     assert.ok(notice.hints.en.includes(input.from ?? base.from) || input.reason === 'rollback-failed', `${name}: says which Omnigent it is about`);
-    assert.equal(notice.command, ['rollback-failed', 'replacing'].includes(input.reason) ? 'pi-omnigent repair' : 'pi-omnigent repair --update', name);
+    // An interrupted swap is finished by plain repair, whichever way it was going; a refusal of the rollback is run again.
+    assert.equal(notice.command, ['rollback-failed', 'replacing'].includes(input.reason) ? 'pi-omnigent repair' : input.back ? 'pi-omnigent repair --rollback' : 'pi-omnigent repair --update', name);
     assert.equal(upgradeCommand({ ...base, ...input }), notice.command);
     assert.equal(notice.reason, input.reason ?? null, name);
     const taiwan = notice.hints['zh-TW'], mainland = notice.hints['zh-CN'];
@@ -79,6 +89,56 @@ test('a low disk gives the numbers, and the other reasons give their own facts',
   assert.match(text({ damage: 'unreadable-distribution' }).en, /damaged \(a metadata folder has no METADATA file\)/);
   assert.match(text({ reason: 'low-disk', free: 1, needed: 2, damage: 'missing-core-distribution' }).en, /also damaged \(its core metadata is missing\)/);
   assert.match(text({}).en, /Omnigent 0\.16\.0 is installed, but this plugin expects 0\.23\.0/);
+});
+
+test('a command that stops the plugin host says it is not to be run from a conversation of that host, and the others do not', () => {
+  const NOTE = { en: /ordinary terminal, not inside a conversation on the plugin's host/, 'zh-TW': /請在一般的終端機視窗執行，不要在外掛主機上的對話裡執行/, 'zh-CN': /请在普通的终端窗口执行，不要在插件主机上的对话里执行/ };
+  for (const [name, input] of CASES) {
+    const notice = upgradeNotice({ ...base, ...input });
+    for (const [language, text] of Object.entries(notice.hints)) {
+      const stops = notice.command !== 'pi-omnigent repair';
+      // The own-conversation refusal says the same thing in its own words, once.
+      const says = NOTE[language].test(text);
+      assert.equal(says, stops && input.reason !== 'own-conversation', `${name}/${language}`);
+      if (input.reason === 'own-conversation') assert.match(text, /ordinary terminal|一般的終端機視窗|普通的终端窗口/, `${name}/${language}`);
+    }
+  }
+});
+
+test('going back has its own words: what was put back, what holds it, and what the held upgrade needs', () => {
+  const text = reason => upgradeNotice({ ...base, ...reason }).hints;
+  const held = text({ reason: 'rollback-requested' });
+  assert.match(held.en, /Omnigent 0\.16\.0 was put back at your request and keeps serving\. The plugin expects 0\.23\.0, but does not install it again by itself: run pi-omnigent repair --update when you want it\./);
+  assert.match(held['zh-TW'], /已依你的要求換回 Omnigent 0\.16\.0.*外掛預期 0\.23\.0，但不會自動再裝.*pi-omnigent repair --update/);
+  assert.match(held['zh-CN'], /已按你的要求换回 Omnigent 0\.16\.0.*插件预期 0\.23\.0，但不会自动再装/);
+  const own = text({ reason: 'own-conversation' });
+  assert.match(own.en, /nothing was stopped or changed.*inside a conversation that runs on the plugin's own host.*Run pi-omnigent repair --update in an ordinary terminal window instead/);
+  assert.match(own['zh-TW'], /沒有停止或更動任何東西.*外掛自己主機上的對話.*一般的終端機視窗執行 pi-omnigent repair --update/);
+  assert.match(text({ reason: 'own-conversation', back: true }).en, /Run pi-omnigent repair --rollback in an ordinary terminal window instead/);
+  const using = text({ reason: 'in-use', back: true, blockers: [{ pid: 4000, program: 'bin/python', host: true }], blockerCount: 1 });
+  assert.match(using.en, /0\.23\.0 was not put back because processes still run from it: pid 4000 \(host, bin\/python\)\..*then run pi-omnigent repair --rollback, which stops the plugin's own host first/);
+  assert.match(using['zh-TW'], /尚未換回 0\.23\.0.*pid 4000 \(主機, bin\/python\).*pi-omnigent repair --rollback/);
+  assert.match(text({ reason: 'in-use', back: true, known: false }).en, /was not put back because it could not be checked whether processes still run from it\..*then run pi-omnigent repair --rollback/);
+  const failed = text({ reason: 'back-failed', back: true, detail: 'the earlier copy could not be moved back (EACCES); nothing was changed' });
+  assert.match(failed.en, /^Omnigent 0\.16\.0 is still installed and working\. 0\.23\.0 could not be put back \(the earlier copy could not be moved back \(EACCES\); nothing was changed\)\. Run pi-omnigent repair --rollback to try again/);
+  assert.match(failed['zh-TW'], /無法換回 0\.23\.0.*pi-omnigent repair --rollback/);
+  // a swap that was interrupted is finished by plain repair, even when it was the way back that was interrupted
+  assert.match(text({ reason: 'replacing', back: true }).en, /run pi-omnigent repair, which puts the old copy back or finishes the check\.$/);
+  // Where the old copy stays, and for how long, is part of what a low disk costs.
+  assert.match(text({ reason: 'low-disk', free: 1, needed: 2 }).en, /the old copy stays until the new one is checked and has connected once/);
+});
+
+test('a very long program path is shortened in the last resort, never the command or the note', () => {
+  const crowded = upgradeNotice({ ...base, reason: 'in-use', damage: 'missing-core-distribution', blockers: blockers(8, 'x'.repeat(200)), blockerCount: 40 });
+  for (const text of Object.values(crowded.hints)) {
+    assert.ok(text.length <= 480, `${text.length} characters`);
+    assert.ok(!text.includes('x'.repeat(100)), 'a path that long is cut');
+    assert.ok(text.includes('…'), 'and the cut is shown');
+  }
+  assert.match(crowded.hints.en, /pi-omnigent repair --update/);
+  assert.match(crowded.hints.en, /ordinary terminal/);
+  const normal = upgradeNotice({ ...base, reason: 'in-use', blockers: blockers(1, 'bin/python'), blockerCount: 1 });
+  assert.ok(!normal.hints.en.includes('…'), 'a normal path is not touched');
 });
 
 test('only pids and program paths are ever put into the text, and long lists are cut, never the command', () => {

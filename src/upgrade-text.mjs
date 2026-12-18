@@ -3,19 +3,30 @@
 // One source for the issue text of the CLI, Settings → Omnigent (through status().issue.hints) and doctor.
 // Plain text only (no Markdown code marks): the Settings page shows it verbatim, and keeps 512 characters.
 
-/** Why an upgrade is pending; `damaged` and a missing reason are described by the same builder. */
-export const UPGRADE_REASONS = Object.freeze(['low-disk', 'in-use', 'newer-installed', 'download-failed', 'verify-failed', 'rolled-back', 'rollback-failed', 'replacing']);
+/**
+ * Why an upgrade is pending; `damaged` and a missing reason are described by the same builder. `rollback-requested`
+ * is the upgrade held back because the person went back (pi-omnigent repair --rollback); `own-conversation` is a
+ * refusal to stop the plugin's host from a command that runs inside one of its conversations; `back-failed` is
+ * the swap of `repair --rollback` that could not be done.
+ */
+export const UPGRADE_REASONS = Object.freeze(['low-disk', 'in-use', 'newer-installed', 'download-failed', 'verify-failed', 'rolled-back', 'rollback-failed', 'replacing',
+  'rollback-requested', 'own-conversation', 'back-failed']);
 
 const GIB = 1024 ** 3, MIB = 1024 ** 2;
 const size = bytes => bytes >= GIB ? `${(bytes / GIB).toFixed(1)} GiB` : `${Math.max(1, Math.round(bytes / MIB))} MiB`;
 const UPDATE = 'pi-omnigent repair --update';
 const REPAIR = 'pi-omnigent repair';
+const ROLLBACK = 'pi-omnigent repair --rollback';
 const LANGUAGES = ['en', 'zh-TW', 'zh-CN'];
 const LIMIT = 480;
 
-/** The command that finishes what is pending. */
+/**
+ * The command that finishes what is pending: `repair` finishes a swap that was interrupted (whichever way it was
+ * going); `back: true` marks a refusal of the rollback itself, which is run again; otherwise the update.
+ */
 export function upgradeCommand(upgrade) {
-  return ['rollback-failed', 'replacing'].includes(upgrade?.reason) ? REPAIR : UPDATE;
+  if (['rollback-failed', 'replacing'].includes(upgrade?.reason)) return REPAIR;
+  return upgrade?.back === true ? ROLLBACK : UPDATE;
 }
 
 const WORDS = {
@@ -27,10 +38,11 @@ const WORDS = {
     damage: { 'missing-core-distribution': '缺少核心元数据', 'unreadable-distribution': '有元数据目录缺少 METADATA 文件' } },
 };
 
-const blockerList = (language, upgrade, shown) => {
+const shortened = (text, max) => typeof text === 'string' && text.length > max ? `${text.slice(0, max - 1)}…` : text;
+const blockerList = (language, upgrade, shown, programMax) => {
   const words = WORDS[language];
   const all = Array.isArray(upgrade.blockers) ? upgrade.blockers : [];
-  const list = all.slice(0, shown).map(item => `pid ${item.pid} (${[item.host ? words.host : '', item.program].filter(Boolean).join(', ')})`);
+  const list = all.slice(0, shown).map(item => `pid ${item.pid} (${[item.host ? words.host : '', shortened(item.program, programMax)].filter(Boolean).join(', ')})`);
   const rest = Math.max(upgrade.blockerCount ?? all.length, all.length) - list.length;
   return list.join(', ') + (rest > 0 ? words.more(rest) : '');
 };
@@ -58,15 +70,40 @@ const TEXT = {
     'zh-TW': c => `Omnigent ${c.from} 仍在運作中。尚未換成 ${c.to}，因為無法確認是否還有程式從舊版執行。請先停止主機與所有 omnigent 指令，再執行 ${c.command}。`,
     'zh-CN': c => `Omnigent ${c.from} 仍在运行。尚未换成 ${c.to}，因为无法确认是否还有程序从旧版运行。请先停止主机与所有 omnigent 命令，再执行 ${c.command}。`,
   },
+  'back-in-use': {
+    en: c => `Omnigent ${c.from} is still installed and working. ${c.to} was not put back because processes still run from it: ${c.list}. They end when the running conversations end; then run ${c.command}, which stops the plugin's own host first.`,
+    'zh-TW': c => `Omnigent ${c.from} 仍在運作中。尚未換回 ${c.to}，因為還有程式從目前的版本執行：${c.list}。待執行中的對話結束後，請執行 ${c.command}（會先停止外掛自己的主機）。`,
+    'zh-CN': c => `Omnigent ${c.from} 仍在运行。尚未换回 ${c.to}，因为还有程序从当前的版本运行：${c.list}。待运行中的对话结束后，请执行 ${c.command}（会先停止插件自己的主机）。`,
+  },
+  'back-in-use-unknown': {
+    en: c => `Omnigent ${c.from} is still installed and working. ${c.to} was not put back because it could not be checked whether processes still run from it. Stop the host and any omnigent command, then run ${c.command}.`,
+    'zh-TW': c => `Omnigent ${c.from} 仍在運作中。尚未換回 ${c.to}，因為無法確認是否還有程式從目前的版本執行。請先停止主機與所有 omnigent 指令，再執行 ${c.command}。`,
+    'zh-CN': c => `Omnigent ${c.from} 仍在运行。尚未换回 ${c.to}，因为无法确认是否还有程序从当前的版本运行。请先停止主机与所有 omnigent 命令，再执行 ${c.command}。`,
+  },
+  'own-conversation': {
+    en: c => `Omnigent ${c.from} is still installed and working, and nothing was stopped or changed. This command was started inside a conversation that runs on the plugin's own host, and replacing Omnigent stops that host, which would end the command half way. Run ${c.command} in an ordinary terminal window instead.`,
+    'zh-TW': c => `Omnigent ${c.from} 仍在運作中，沒有停止或更動任何東西。這個指令是在外掛自己主機上的對話裡執行的，而更換 Omnigent 必須先停止該主機，指令會因此在途中被中斷。請改在一般的終端機視窗執行 ${c.command}。`,
+    'zh-CN': c => `Omnigent ${c.from} 仍在运行，没有停止或改动任何东西。这个命令是在插件自己主机上的对话里执行的，而更换 Omnigent 必须先停止该主机，命令会因此在途中被中断。请改在普通的终端窗口执行 ${c.command}。`,
+  },
+  'back-failed': {
+    en: c => `Omnigent ${c.from} is still installed and working. ${c.to} could not be put back${c.detail}. Run ${c.command} to try again; if it keeps failing, report it.`,
+    'zh-TW': c => `Omnigent ${c.from} 仍在運作中。無法換回 ${c.to}${c.detail}。請再執行 ${c.command}；若持續失敗請回報。`,
+    'zh-CN': c => `Omnigent ${c.from} 仍在运行。无法换回 ${c.to}${c.detail}。请再执行 ${c.command}；若持续失败请反馈。`,
+  },
+  'rollback-requested': {
+    en: c => `Omnigent ${c.from} was put back at your request and keeps serving. The plugin expects ${c.to}, but does not install it again by itself: run ${c.command} when you want it.`,
+    'zh-TW': c => `已依你的要求換回 Omnigent ${c.from}，目前使用的就是它。外掛預期 ${c.to}，但不會自動再裝；需要時請執行 ${c.command}。`,
+    'zh-CN': c => `已按你的要求换回 Omnigent ${c.from}，当前使用的就是它。插件预期 ${c.to}，但不会自动再装；需要时请执行 ${c.command}。`,
+  },
   'low-disk': {
-    en: c => `Omnigent ${c.from} is still installed and working. ${c.to} was not installed: ${c.free} free where the plugin keeps it, about ${c.needed} needed (the old copy stays until the new one is checked, and 1 GiB must remain free). Free some space, then run ${c.command}.`,
-    'zh-TW': c => `Omnigent ${c.from} 仍在運作中。尚未換成 ${c.to}：外掛存放 Omnigent 的位置只剩 ${c.free} 可用，約需 ${c.needed}（新版檢查完成前會保留舊版，且需另外留下 1 GiB）。請先釋出空間，再執行 ${c.command}。`,
-    'zh-CN': c => `Omnigent ${c.from} 仍在运行。尚未换成 ${c.to}：插件存放 Omnigent 的位置只剩 ${c.free} 可用，约需 ${c.needed}（新版检查完成前会保留旧版，且需另外留下 1 GiB）。请先释放空间，再执行 ${c.command}。`,
+    en: c => `Omnigent ${c.from} is still installed and working. ${c.to} was not installed: ${c.free} free where the plugin keeps it, about ${c.needed} needed (the old copy stays until the new one is checked and has connected once, and 1 GiB must remain free). Free some space, then run ${c.command}.`,
+    'zh-TW': c => `Omnigent ${c.from} 仍在運作中。尚未換成 ${c.to}：外掛存放 Omnigent 的位置只剩 ${c.free} 可用，約需 ${c.needed}（新版檢查完成並連線一次前會保留舊版，且需另外留下 1 GiB）。請先釋出空間，再執行 ${c.command}。`,
+    'zh-CN': c => `Omnigent ${c.from} 仍在运行。尚未换成 ${c.to}：插件存放 Omnigent 的位置只剩 ${c.free} 可用，约需 ${c.needed}（新版检查完成并连接一次前会保留旧版，且需另外留下 1 GiB）。请先释放空间，再执行 ${c.command}。`,
   },
   'low-disk-unknown': {
-    en: c => `Omnigent ${c.from} is still installed and working. ${c.to} was not installed because the disk has too little free space (the old copy stays until the new one is checked, and 1 GiB must remain free). Free some space, then run ${c.command}.`,
-    'zh-TW': c => `Omnigent ${c.from} 仍在運作中。尚未換成 ${c.to}，因為磁碟可用空間不足（新版檢查完成前會保留舊版，且需另外留下 1 GiB）。請先釋出空間，再執行 ${c.command}。`,
-    'zh-CN': c => `Omnigent ${c.from} 仍在运行。尚未换成 ${c.to}，因为磁盘可用空间不足（新版检查完成前会保留旧版，且需另外留下 1 GiB）。请先释放空间，再执行 ${c.command}。`,
+    en: c => `Omnigent ${c.from} is still installed and working. ${c.to} was not installed because the disk has too little free space (the old copy stays until the new one is checked and has connected once, and 1 GiB must remain free). Free some space, then run ${c.command}.`,
+    'zh-TW': c => `Omnigent ${c.from} 仍在運作中。尚未換成 ${c.to}，因為磁碟可用空間不足（新版檢查完成並連線一次前會保留舊版，且需另外留下 1 GiB）。請先釋出空間，再執行 ${c.command}。`,
+    'zh-CN': c => `Omnigent ${c.from} 仍在运行。尚未换成 ${c.to}，因为磁盘可用空间不足（新版检查完成并连接一次前会保留旧版，且需另外留下 1 GiB）。请先释放空间，再执行 ${c.command}。`,
   },
   'newer-installed': {
     en: c => `This plugin pins Omnigent ${c.to}, but a newer release, ${c.from}, is installed, so nothing was changed. ${c.command} installs ${c.to} anyway, and running conversations end.`,
@@ -99,6 +136,13 @@ const TEXT = {
     'zh-CN': c => `正在更换 Omnigent（${c.from} 换成 ${c.to}）。请等它完成；若期间 Pi Web 已重新启动，请执行 ${c.command}，它会放回旧版或完成检查。`,
   },
 };
+// Said after the text of every reason whose command stops the plugin's host (repair --update, repair --rollback):
+// the command ends the conversations of that host, so it cannot be run from one.
+const TERMINAL_NOTE = {
+  en: ' Run it in an ordinary terminal, not inside a conversation on the plugin\'s host.',
+  'zh-TW': '請在一般的終端機視窗執行，不要在外掛主機上的對話裡執行。',
+  'zh-CN': '请在普通的终端窗口执行，不要在插件主机上的对话里执行。',
+};
 const DAMAGE_NOTE = {
   en: what => ` The installed copy is also damaged (${what}).`,
   'zh-TW': what => `目前安裝的版本也已損毀（${what}）。`,
@@ -107,33 +151,37 @@ const DAMAGE_NOTE = {
 
 function kind(upgrade) {
   const reason = upgrade.reason;
-  if (reason === 'in-use') return upgrade.known === false || !upgrade.blockers?.length ? 'in-use-unknown' : 'in-use';
+  if (reason === 'in-use') {
+    const base = upgrade.known === false || !upgrade.blockers?.length ? 'in-use-unknown' : 'in-use';
+    return upgrade.back === true ? `back-${base}` : base;
+  }
   if (reason === 'low-disk') return Number.isFinite(upgrade.free) && Number.isFinite(upgrade.needed) ? 'low-disk' : 'low-disk-unknown';
   if (UPGRADE_REASONS.includes(reason)) return reason;
   return upgrade.damage ? 'damaged' : 'generic';
 }
 
-function compose(language, upgrade, { detailMax, blockersShown }) {
+function compose(language, upgrade, { detailMax, blockersShown, programMax }) {
   const words = WORDS[language];
   const detail = typeof upgrade.detail === 'string' && upgrade.detail && detailMax > 0 ? upgrade.detail.slice(0, detailMax) : '';
   const context = { from: upgrade.from || '?', to: upgrade.to || '?', command: upgradeCommand(upgrade), detail: detail ? words.detail(detail) : '',
-    list: blockerList(language, upgrade, blockersShown), free: size(upgrade.free), needed: size(upgrade.needed),
+    list: blockerList(language, upgrade, blockersShown, programMax), free: size(upgrade.free), needed: size(upgrade.needed),
     what: words.damage[upgrade.damage] ?? upgrade.damage ?? '' };
   const key = kind(upgrade);
   const note = upgrade.damage && !['damaged', 'generic'].includes(key) && key !== 'replacing' && key !== 'rollback-failed' ? DAMAGE_NOTE[language](context.what) : '';
-  // The note goes before the closing instruction would have been wrong; it is a short last sentence.
-  return TEXT[key][language](context) + note;
+  const terminal = [UPDATE, ROLLBACK].includes(context.command) && key !== 'own-conversation' ? TERMINAL_NOTE[language] : '';
+  // The notes go after the instruction: a short last sentence each.
+  return TEXT[key][language](context) + terminal + note;
 }
 
 /**
- * The notice for an upgrade `{ from, to, reason?, damage?, detail?, blockers?, blockerCount?, free?, needed?, known? }`:
- * { reason, command, hints: { en, 'zh-TW', 'zh-CN' } }. Each hint ends with the command and fits the Settings
- * page's 512 characters: the free-text pieces (uv's summary, the list of processes) shrink first.
+ * The notice for an upgrade `{ from, to, reason?, damage?, detail?, blockers?, blockerCount?, free?, needed?, known?, back? }`:
+ * { reason, command, hints: { en, 'zh-TW', 'zh-CN' } }. Each hint names the command and fits the Settings
+ * page's 512 characters: the free-text pieces (uv's summary, the list of processes and their paths) shrink first.
  */
 export function upgradeNotice(upgrade = {}) {
   const hints = Object.fromEntries(LANGUAGES.map(language => {
     let text = '';
-    for (const budget of [{ detailMax: 120, blockersShown: 3 }, { detailMax: 60, blockersShown: 2 }, { detailMax: 0, blockersShown: 1 }]) {
+    for (const budget of [{ detailMax: 120, blockersShown: 3, programMax: 120 }, { detailMax: 60, blockersShown: 2, programMax: 80 }, { detailMax: 0, blockersShown: 1, programMax: 40 }]) {
       text = compose(language, upgrade, budget);
       if (text.length <= LIMIT) break;
     }

@@ -5,6 +5,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { SMOKE_MODULES } from '../../src/smoke.mjs';
 
 const DOS_DATE = 0x21; // 1980-01-01
 
@@ -57,12 +58,32 @@ export function buildWheel({ name, version, requires = [], files = {}, scripts =
     sha256: digest(bytes).toString('hex'), metadataSha256: digest(metadata).toString('hex') };
 }
 
-/** The fake Omnigent: one module that answers --version and `host`, one dependency it imports. */
-export function fakeOmnigent(version, { padding = 0 } = {}) {
+/**
+ * One stub file per module the replacement's import check asks for (src/smoke.mjs), with the package files above
+ * them, so that the real check passes against the fake Omnigent. `broken` ({ module, imports }) makes one of them
+ * import a package that is not installed, which is how a wheel set that resolved to an incomplete environment looks.
+ */
+function stubModules({ except = [], broken = null } = {}) {
+  const files = {};
+  for (const name of SMOKE_MODULES) {
+    if (except.includes(name)) continue;
+    const parts = name.split('.');
+    for (let depth = 1; depth < parts.length; depth++) {
+      const init = `${parts.slice(0, depth).join('/')}/__init__.py`;
+      if (init !== 'omnigent/__init__.py' && !(init in files)) files[init] = '';
+    }
+    files[`${parts.join('/')}.py`] = broken?.module === name ? `import ${broken.imports}\n` : 'STUB = True\n';
+  }
+  return files;
+}
+
+/** The fake Omnigent: one module that answers --version and `host`, one dependency it imports, and the stub modules the import check needs. */
+export function fakeOmnigent(version, { padding = 0, broken = null } = {}) {
   return [
     buildWheel({ name: 'fakedep', version: '1.0.0', files: { 'fakedep/__init__.py': 'VALUE = 1\n' } }),
     buildWheel({ name: 'omnigent', version, requires: ['fakedep==1.0.0'], padding,
       files: {
+        ...stubModules({ except: ['omnigent.cli'], broken }),
         'omnigent/__init__.py': `__version__ = "${version}"\n`,
         'omnigent/cli.py': [
           'import sys, time',

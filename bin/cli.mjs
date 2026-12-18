@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { locations, saveJSON, safeError } from '../src/common.mjs';
 import path from 'node:path';
-import { initialize, status, catalog, verify, repair, disconnect, setEnabled, enabled, installDependenciesLocked, FULL_CATALOG_WAIT_MS } from '../src/runtime.mjs';
+import { initialize, status, catalog, verify, repair, rollback, disconnect, setEnabled, enabled, installDependenciesLocked, FULL_CATALOG_WAIT_MS } from '../src/runtime.mjs';
 import { installHost, uninstallHost, packageLifecycle, boot, launchWeb, ensureOnboarding } from '../src/web.mjs';
 import { acceptance } from '../src/acceptance.mjs';
 import { doctor, formatDoctor } from '../src/doctor.mjs';
@@ -59,7 +59,11 @@ try {
   else if (command === 'catalog') print(await catalog({ piRefreshWaitMs: FULL_CATALOG_WAIT_MS }));
   else if (command === 'disconnect') print(await disconnect());
   else if (command === 'verify') print(await verify({ engine: option('--engine'), model: option('--model') }));
-  else if (command === 'initialize' || command === 'repair') {
+  else if (command === 'repair' && args.includes('--rollback')) {
+    // Going back is a command of its own: it takes no other flag, and it is never combined with --update.
+    if (args.length !== 1) throw Object.assign(new Error('Invalid arguments.'), { code: 'INVALID_ARGUMENTS' });
+    print(await rollback());
+  } else if (command === 'initialize' || command === 'repair') {
     // Passwords are collected by the Pi extension's masked component, never argv.
     print(await (command === 'repair' ? repair : initialize)({ server: option('--server'), update: args.includes('--update'), verify: args.includes('--verify') && !args.includes('--no-verify') }));
   } else if (command === 'install-dependencies') {
@@ -98,7 +102,7 @@ try {
       print({ phase: 'activated', host, setup: 'settings-required' });
     }
   } else {
-    print({ usage: 'pi-omnigent activate | onboarding | acceptance [--chat] [--engine ENGINE --model MODEL] | status | doctor [--json] [--fix] | connect --server URL --username NAME --password-stdin | catalog | verify [--engine claude|codex|pi] | initialize [--server URL] | disconnect | repair [--update] | install-dependencies [--update] | install-host | install-ui [--prebuilt-root PATH] | cleanup-ui [--dry-run|--apply] | launch-web | enable | disable' });
+    print({ usage: 'pi-omnigent activate | onboarding | acceptance [--chat] [--engine ENGINE --model MODEL] | status | doctor [--json] [--fix] | connect --server URL --username NAME --password-stdin | catalog | verify [--engine claude|codex|pi] | initialize [--server URL] | disconnect | repair [--update | --rollback] | install-dependencies [--update] | install-host | install-ui [--prebuilt-root PATH] | cleanup-ui [--dry-run|--apply] | launch-web | enable | disable' });
     process.exitCode = 2;
   }
 } catch (error) {

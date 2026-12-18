@@ -2,9 +2,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { locations, readJSON, saveJSON, normalizeServer, locked, runJSON } from './common.mjs';
-import { discover, installDependencies, runCommand, runtimeEnv, wantedOmnigentVersion } from './installer.mjs';
-import { isManaged, pendingUpgrade, replacementShortage } from './upgrade.mjs';
-import { readAttempt, replacementInProgress, replacementJournal } from './replace.mjs';
+import { discover, installDependencies, maintenanceIssue, runCommand, runtimeEnv, wantedOmnigentVersion } from './installer.mjs';
+import { isManaged, managedToolDir, pendingUpgrade, replacementShortage, settleToolIdle, survivesHostStop } from './upgrade.mjs';
+import { KEPT_MAX_AGE_MS, keptReplacement, readAttempt, releasePrevious, replacementInProgress, replacementJournal, restorePrevious, writeAttempt } from './replace.mjs';
+import { ensureMaintenance } from './maintenance.mjs';
 import { upgradeNotice } from './upgrade-text.mjs';
 import { DEFAULT_PACKAGE_NAME, ownPackageName } from './locate.mjs';
 import { describeIssue } from './issues.mjs';
@@ -82,17 +83,45 @@ export async function status(options = {}) {
   // one keeps serving, and `pi-omnigent repair --update` replaces it (see upgrade.mjs). The notice says why
   // it is pending and what finishes it; with no other issue it is also the `issue` the Settings page shows.
   const pending = upgradeView(ctx);
+  const previous = previousView(loc);
   const issue = state.issue ? describeIssue(state.issue) : null;
   if (issue?.code === 'OMNIGENT_UPGRADE_PENDING' && pending) issue.hints = pending.upgrade.hints;
   return { phase,
     enabled: state.enabled !== false, loginConfirmed: state.loginConfirmed === true, server, host,
     ...(dependencies.omnigent?.version ? { omnigentVersion: String(dependencies.omnigent.version) } : {}),
     ...(pending ? { upgrade: pending.upgrade } : {}),
+    ...(previous ? { previousOmnigent: previous } : {}),
     installedEngines: installed,
     engines: Object.fromEntries(ENGINES.map(engine => [engine, { ...dependencies[engine], ...(data.engines?.[engine] || {}) }])),
     verification, ...(response.ok ? {} : { error: describeIssue(response.error) ?? response.error }),
     ...(issue ? { issue } : pending ? { issue: pending.issue } : {}) };
 }
+
+const ROLLBACK_COMMAND = 'pi-omnigent repair --rollback';
+/**
+ * The Omnigent copy that the last replacement kept as the way back, or null: its version, the one that replaced
+ * it, since when, until when at the latest, and the command that goes back. It is deleted when a host has
+ * connected from the new copy, so while it is shown the new copy has not yet been seen to work.
+ */
+function previousView(loc) {
+  const kept = keptReplacement(loc.stateDir);
+  if (!kept) return null;
+  const since = Number.isFinite(kept.keptAt) && kept.keptAt > 0 ? kept.keptAt : null;
+  return { version: kept.from || null, replacedBy: kept.to || null, ...(since ? { since: new Date(since).toISOString(), until: new Date(since + KEPT_MAX_AGE_MS).toISOString() } : {}),
+    command: ROLLBACK_COMMAND };
+}
+// What a failed start of the new copy's host adds to its error while the old copy is still kept.
+function withRollbackHint(loc, error) {
+  const kept = keptReplacement(loc.stateDir);
+  if (!kept || !error || typeof error !== 'object') return error;
+  const hint = `Omnigent ${kept.to || 'was replaced'} replaced ${kept.from || 'the earlier copy'}, and that copy is kept. If the new one is the cause, ${ROLLBACK_COMMAND} puts it back.`;
+  return { ...error, details: [...(Array.isArray(error.details) ? error.details : []), hint] };
+}
+// A host of the plugin connected: when it runs from a copy that replaced another, that one is no longer needed.
+// Only the plugin's own host counts (a host a supervisor of the kit runs is not started from this copy).
+const releaseAfter = async (loc, host) => {
+  if (host?.connected === true && host.manager === 'plugin') await releasePrevious(loc.stateDir);
+};
 
 // The fields of a recorded attempt that the notice may use.
 const NOTICE_FIELDS = ['reason', 'detail', 'blockers', 'blockerCount', 'known', 'free', 'needed'];
@@ -276,13 +305,16 @@ async function resumeFromReceipts(ctx) {
   const result = await call('resume', { server, resumeHostId: proof.host.id, allowManagedHost: true });
   if (!result.ok) {
     const loginRequired = ['NEEDS_LOGIN', 'UNAUTHORIZED', 'HTTP_401'].includes(result.error?.code);
-    writeState(loc, { phase: loginRequired ? 'needs-login' : 'error', issue: result.error,
+    const error = loginRequired ? result.error : withRollbackHint(loc, result.error);
+    writeState(loc, { phase: loginRequired ? 'needs-login' : 'error', issue: error,
       ...(loginRequired ? { loginConfirmed: false } : {}) });
-    return { ok: false, resumed: false, error: result.error };
+    return { ok: false, resumed: false, error };
   }
   if (result.data?.host?.id !== proof.host.id || result.data?.server !== server || result.data?.host?.connected !== true) {
     return mismatch();
   }
+  // A host that is started again after a refused rollback does not use up the way back that was asked for.
+  if (!ctx.keepPrevious) await releaseAfter(loc, result.data.host);
   const id = installationId(state);
   writeState(loc, { phase: 'needs-verification', issue: null, installationId: id });
   saveJSON(path.join(loc.stateDir, 'connection.json'), { ...proof, installation: installation(loc, id) });
@@ -342,26 +374,36 @@ export async function verify(options = {}) {
   const ctx = await context({ ...options, freshDependencies: true });
   return operation(ctx, () => verifyInternal(ctx, options));
 }
-// What `repair --update` does before it replaces the plugin's Omnigent: refuse when the disk could not take the
-// replacement (nothing is stopped then), otherwise stop the host the plugin started. Returns { refusal } with a
-// failed result to give back, or { stopped } (true when a host of this plugin was stopped and has to be started again).
-async function prepareReplacement(ctx, loc, diskLow = replacementShortage) {
-  const entry = ctx.dependencies.omnigent;
-  if (!entry?.available || !isManaged(entry, loc.stateDir)) return { stopped: false };
-  const fail = error => {
-    writeState(loc, { phase: 'error', issue: error });
-    return { refusal: { ok: false, ...stateOf(loc) }, stopped: false };
+// The pid the plugin's receipt names as its own host (the adapter proves it before it signals anything).
+function ownHostPids(loc) {
+  const pid = readJSON(path.join(loc.stateDir, 'host-process.json'), {})?.pid;
+  return Number.isSafeInteger(pid) && pid > 1 ? [pid] : [];
+}
+/**
+ * Stop the host the plugin started, for a command that replaces the tool directory (`repair --update`, `repair
+ * --rollback`), unless something would stop it from working. Looked at first, before anything is stopped:
+ *  - what stopping the host does not end (a person's own omnigent command, the MCP bridge of a native terminal,
+ *    which lives in a tmux scope of its own): the copy would stay in use, the host would be stopped for nothing;
+ *  - a command that runs inside a conversation of that host (the adapter says so, HOST_RUNS_THIS_COMMAND): stopping
+ *    the host ends the command half way.
+ * `refuse(error, hints)` turns a refusal into what the caller gives back. Returns { refusal } or { stopped }.
+ */
+async function stopHostFor(ctx, loc, { from, to, back = false, survivors = survivesHostStop, refuse }) {
+  const refusal = upgrade => {
+    const notice = upgradeNotice({ from, to, ...(back ? { back: true } : {}), ...upgrade });
+    return refuse({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details: [notice.hints.en] }, notice.hints);
   };
-  const shortage = await diskLow(loc.stateDir, { run: runCommand });
-  if (shortage) {
-    const notice = upgradeNotice({ from: String(entry.version ?? ''), to: wantedOmnigentVersion(ctx.env), reason: 'low-disk',
-      ...(typeof shortage === 'object' ? { free: shortage.free, needed: shortage.needed } : {}) });
-    return fail({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details: [notice.hints.en] });
+  let left;
+  try { left = await survivors(managedToolDir(loc.stateDir), { run: runCommand, hostPids: ownHostPids(loc) }); }
+  catch { left = { inUse: true, known: false }; }
+  if (left?.inUse) {
+    return refusal({ reason: 'in-use', ...(left.blockers ? { blockers: left.blockers } : {}), ...(left.blockerCount ? { blockerCount: left.blockerCount } : {}), ...(left.known === false ? { known: false } : {}) });
   }
   const stopped = await ctx.call('stop_host', {});
   if (!stopped.ok) {
+    if (stopped.error?.code === 'HOST_RUNS_THIS_COMMAND') return refusal({ reason: 'own-conversation' });
     // A host that was asked to exit and has not left yet may still go; nothing is replaced, and what starts it again is said.
-    return fail(stopped.error?.code === 'HOST_STOP_TIMEOUT'
+    return refuse(stopped.error?.code === 'HOST_STOP_TIMEOUT'
       ? { ...stopped.error, details: [...(Array.isArray(stopped.error.details) ? stopped.error.details : []), 'The host was asked to exit and may still stop by itself. If it does, start it again with: pi-omnigent repair'] }
       : stopped.error);
   }
@@ -369,14 +411,35 @@ async function prepareReplacement(ctx, loc, diskLow = replacementShortage) {
   return { stopped: stopped.data?.stopped === true };
 }
 
-// `repair --update` stopped the plugin's host and then did not replace Omnigent (it was refused, or failed and the
-// old copy is back): start the old host again from the receipts, or say plainly that it is stopped and what starts it.
-async function restartStoppedHost(options, dependencies, loc) {
+// What `repair --update` does before it replaces the plugin's Omnigent: refuse when the disk could not take the
+// replacement or something would keep the old copy in use or the command is run from the host's own conversation
+// (nothing is stopped then), otherwise stop the host the plugin started. Returns { refusal } with a failed result
+// to give back, or { stopped } (true when a host of this plugin was stopped and has to be started again).
+async function prepareReplacement(ctx, loc, { diskLow = replacementShortage, survivors } = {}) {
+  const entry = ctx.dependencies.omnigent;
+  if (!entry?.available || !isManaged(entry, loc.stateDir)) return { stopped: false };
+  const from = String(entry.version ?? ''), to = wantedOmnigentVersion(ctx.env);
+  const fail = error => {
+    writeState(loc, { phase: 'error', issue: error });
+    return { refusal: { ok: false, ...stateOf(loc) }, stopped: false };
+  };
+  const shortage = await diskLow(loc.stateDir, { run: runCommand });
+  if (shortage) {
+    const notice = upgradeNotice({ from, to, reason: 'low-disk', ...(typeof shortage === 'object' ? { free: shortage.free, needed: shortage.needed } : {}) });
+    return fail({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details: [notice.hints.en] });
+  }
+  return stopHostFor(ctx, loc, { from, to, survivors, refuse: error => fail(error) });
+}
+
+// `repair --update` (or `--rollback`) stopped the plugin's host and then did not replace Omnigent (it was refused, or
+// failed and the old copy is back): start the old host again from the receipts, or say plainly that it is stopped
+// and what starts it. `keepPrevious`: that host connecting is no reason to give up the copy kept as the way back.
+async function restartStoppedHost(options, dependencies, loc, { keepPrevious = false } = {}) {
   const stoppedMessage = 'The plugin\'s Omnigent host was stopped for the update and is not running. Start it again with: pi-omnigent repair';
   if (!dependencies?.omnigent?.available) return { restarted: false, detail: stoppedMessage };
   try {
     const ctx = await context({ ...options, dependencies });
-    const resumed = await resumeFromReceipts(ctx);
+    const resumed = await resumeFromReceipts({ ...ctx, keepPrevious });
     if (resumed.ok === true && resumed.resumed === true) return { restarted: true };
     return { restarted: false, detail: stoppedMessage };
   } catch { return { restarted: false, detail: stoppedMessage }; }
@@ -399,7 +462,7 @@ export async function initialize(options = {}) {
     // plugin's own host is stopped first (login and registration stay) and started again below.
     let stopped = false;
     if (options.update === true && !options.dependencies) {
-      const prepared = await prepareReplacement(initial, loc, options.diskLow);
+      const prepared = await prepareReplacement(initial, loc, { diskLow: options.diskLow, survivors: options.survivors });
       if (prepared.refusal) return prepared.refusal;
       stopped = prepared.stopped;
     }
@@ -445,9 +508,12 @@ export async function initialize(options = {}) {
       ...(options.password ? { password: options.password } : {}), allowManagedHost: true });
     if (!connected.ok) {
       const phase = ['NEEDS_LOGIN', 'NEEDS_BROWSER_AUTH', 'needs_login', 'needs_browser_auth'].includes(connected.error?.code) ? 'needs-login' : 'error';
-      writeState(loc, { phase, issue: connected.error, ...(phase === 'needs-login' ? { loginConfirmed: false } : {}) });
-      return { ok: false, phase, server: normalized, error: connected.error };
+      // While the copy that was replaced is still kept, a host that does not come up says how to go back to it.
+      const error = phase === 'error' ? withRollbackHint(loc, connected.error) : connected.error;
+      writeState(loc, { phase, issue: error, ...(phase === 'needs-login' ? { loginConfirmed: false } : {}) });
+      return { ok: false, phase, server: normalized, error };
     }
+    await releaseAfter(loc, connected.data?.host);
     const id = installationId(stateOf(loc));
     writeState(loc, { phase: 'needs-verification', loginConfirmed: true, issue: null, installationId: id });
     if (freshLogin) saveJSON(path.join(loc.stateDir, 'verification.json'), {});
@@ -457,6 +523,80 @@ export async function initialize(options = {}) {
   });
 }
 export async function repair(options = {}) { return initialize({ ...options, enable: true }); }
+
+/**
+ * `pi-omnigent repair --rollback`: put back the Omnigent that the last replacement set aside. replace.mjs keeps that
+ * copy until a host has connected from the new one (and 7 days at most), so there is one only for that time; without
+ * it nothing is changed and the answer says so. The plugin's own host is stopped first, with the refusals of
+ * `repair --update` (nothing is stopped when something would keep the copy in use, or when this command runs inside a
+ * conversation of the host), the copies are swapped by replace.mjs (an interruption is finished by the next start),
+ * the copy put back is checked, and the host is started again. The newer copy is then on hold: nothing installs it
+ * again by itself, `repair --update` does. A refusal changes no state of the installation: the answer carries it.
+ */
+export async function rollback(options = {}) {
+  const ctx = await context({ ...options, freshDependencies: true });
+  const { loc, env } = ctx;
+  return operation(ctx, async () => {
+    const kept = keptReplacement(loc.stateDir);
+    const live = ctx.dependencies.omnigent;
+    const wanted = wantedOmnigentVersion(env);
+    const from = String(live?.version ?? kept?.to ?? ''), to = kept?.from || '?';
+    // What a refusal gives back: the notice in the text of the Settings page, like the update's refusals.
+    const refuse = (error, hints) => ({ ok: false, phase: stateOf(loc).phase, issue: { ...describeIssue(error), ...(hints ? { hints } : {}) } });
+    const refusePending = (upgrade, extra = []) => {
+      const notice = upgradeNotice({ from, to, back: true, ...upgrade });
+      return refuse({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details: [notice.hints.en, ...extra] }, notice.hints);
+    };
+    if (!kept) return refuse({ code: 'ROLLBACK_UNAVAILABLE' });
+    if (replacementInProgress(loc.stateDir)) return refusePending({ reason: 'replacing' });
+    let stopped = false;
+    // Without a working copy there is no adapter to ask, and nothing of this plugin can be running from it.
+    if (live?.available && isManaged(live, loc.stateDir)) {
+      const prepared = await stopHostFor(ctx, loc, { from, to, back: true, survivors: options.survivors,
+        refuse: (error, hints) => ({ refusal: refuse(error, hints) }) });
+      if (prepared.refusal) return prepared.refusal;
+      stopped = prepared.stopped;
+    }
+    // The host this command stopped is not left stopped by a refusal: it is started again, from the copy that is live.
+    const startAgain = async (dependencies, keepPrevious = false) => stopped ? restartStoppedHost(options, dependencies, loc, { keepPrevious }) : null;
+    const refuseAfterStop = async upgrade => {
+      const back = await startAgain(ctx.dependencies, true);
+      return { ...refusePending(upgrade, back && !back.restarted ? [back.detail] : []), ...(back ? { hostRestarted: back.restarted === true } : {}) };
+    };
+    const idle = await (options.settle || settleToolIdle)(managedToolDir(loc.stateDir), { run: runCommand, waitForHost: stopped });
+    if (idle?.inUse) {
+      return refuseAfterStop({ reason: 'in-use', ...(idle.blockers ? { blockers: idle.blockers } : {}),
+        ...(idle.blockerCount ? { blockerCount: idle.blockerCount } : {}), ...(idle.known === false ? { known: false } : {}) });
+    }
+    const done = await (options.restore || restorePrevious)(loc.stateDir);
+    if (!done.ok) return refuseAfterStop({ reason: 'back-failed', detail: done.detail });
+    // The copy that is back is what runs now: look at it afresh, and hold the newer one back until it is asked for.
+    const found = await (options.discover || discover)(env, { fresh: true });
+    const entry = found?.omnigent;
+    const version = String(entry?.version ?? to);
+    writeAttempt(loc.stateDir, { state: 'pending', from: version, to: wanted, reason: 'rollback-requested' });
+    const notice = upgradeNotice({ from: version, to: wanted, reason: 'rollback-requested' });
+    let guard = { ok: false, reason: 'not-checked' };
+    if (entry?.available) {
+      try { guard = await (options.guard || ensureMaintenance)(entry, { stateDir: loc.stateDir, env, run: runCommand }) ?? guard; }
+      catch { guard = { ok: false, reason: 'guard-run-failed' }; }
+    }
+    const rolledBack = { from, to: version };
+    if (!entry?.available || guard.ok !== true) {
+      // The copy is back but cannot be used as it is (the plugin's guard refuses it, or nothing answers): the host stays
+      // stopped, and the way forward is the pinned release.
+      const error = describeIssue(!entry?.available ? { code: 'MISSING_OMNIGENT' } : { code: 'MAINTENANCE_PRESERVATION_REQUIRED' });
+      const issue = { code: error.code, message: error.message, details: [...(entry?.available ? [maintenanceIssue(guard.reason)] : []),
+        `Omnigent ${version} is back, but it cannot be used as it is${stopped ? ' and the host was not started again' : ''}. ${notice.hints.en}`] };
+      writeState(loc, { phase: 'error', issue });
+      return { ok: false, ...stateOf(loc), rolledBack };
+    }
+    const back = await startAgain(found);
+    return { ok: true, phase: stateOf(loc).phase, rolledBack, version,
+      upgrade: { reason: 'rollback-requested', command: notice.command, hints: notice.hints },
+      ...(back ? { hostRestarted: back.restarted === true, ...(back.restarted ? {} : { detail: back.detail }) } : {}) };
+  });
+}
 /**
  * `pi-omnigent install-dependencies`: the installation step of repair on its own, under the lock every other
  * operation takes. Two replacements of the same tool directory at once would take it away from each other.

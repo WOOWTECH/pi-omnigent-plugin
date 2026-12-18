@@ -7,11 +7,12 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { installDependencies, runCommand } from '../src/installer.mjs';
 import {
-  RETRY_AFTER_MS, asideDir, clearAttempt, dropAside, putBack, readAttempt, recentFailure, recoverInterrupted, replacementInProgress, setAside,
-  startReplacement, summarizeUvError, toolLockHeld, warmCache, warmupMode, writeAttempt,
+  KEPT_MAX_AGE_MS, RETRY_AFTER_MS, asideDir, clearAttempt, dropAside, findFlock, keepAside, keptReplacement, putBack, readAttempt, recentFailure,
+  recoverInterrupted, releasePrevious, replacementInProgress, restorePrevious, setAside, startReplacement, summarizeUvError, toolLockHeld,
+  warmCache, warmupMode, writeAttempt,
 } from '../src/replace.mjs';
 import {
-  NEW, OLD, asideOf, discardOf, discoverFrom, guardFrom, installEnv, launcher, markerOf, standInUv, toolDir, worldOptions, working,
+  NEW, OLD, asideOf, discardOf, discoverFrom, guardFrom, installEnv, launcher, markerOf, previousOf, standInUv, toolDir, worldOptions, working,
 } from './helpers/fake-world.mjs';
 import { hasProc, startUnreaped, stateOf } from './helpers/unreaped.mjs';
 
@@ -31,14 +32,16 @@ function world(t, version = OLD, extra = {}) {
 const dirs = state => fs.readdirSync(path.join(state, 'uv', 'tools')).filter(name => name.startsWith('omnigent')).sort();
 const journal = state => JSON.parse(fs.readFileSync(path.join(state, 'replace', 'journal.json'), 'utf8'));
 const scratchFolders = state => { try { return fs.readdirSync(path.join(state, 'replace')).filter(name => name.startsWith('warm-')); } catch { return []; } };
-// Never none: either release works, and nothing of a replacement is left lying around.
-function assertWorking(state, version, why) {
+// Never none: either release works, and nothing of a replacement is left lying around. `kept` is the release of
+// the old copy that waits as the way back (omnigent.previous); without it no such copy is there.
+function assertWorking(state, version, why, { kept = null } = {}) {
   const now = working(state);
   assert.equal(now.resolves, true, `${why}: the launcher must resolve`);
   assert.equal(now.version, version, `${why}: the working release`);
   assert.equal(working(state).version, markerOf(toolDir(state)));
   for (const name of ['omnigent', 'omni']) assert.equal(fs.readlinkSync(launcher(state, name)), path.join(toolDir(state), 'bin', name), `${why}: ${name} launcher`);
-  assert.deepEqual(dirs(state), ['omnigent'], `${why}: no aside or discard copy is left`);
+  assert.deepEqual(dirs(state), kept ? ['omnigent', 'omnigent.previous'] : ['omnigent'], `${why}: no aside or discard copy is left${kept ? ', the previous copy is kept' : ''}`);
+  if (kept) assert.equal(markerOf(previousOf(state)), kept, `${why}: the kept copy is the old release`);
   assert.equal(fs.existsSync(path.join(state, 'replace', 'journal.json')), false, `${why}: no journal is left`);
 }
 
@@ -195,6 +198,7 @@ test('startReplacement: warm-up, a last look at what runs, then the old copy is 
   installEnv(state, NEW);
   await again.swap.commit();
   assertWorking(state, NEW, 'committed');
+  assert.deepEqual(Object.keys(again.swap).sort(), ['commit', 'keep', 'rollback']);
 });
 
 test('startReplacement leaves everything as it was when the download fails, or something started to run meanwhile', async t => {
@@ -244,20 +248,18 @@ test('an interrupted replacement with no live copy, or one that fails its checks
     if (live === 'verification-throws') installEnv(state, NEW);
     assert.deepEqual(await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive }), { state: 'restored' }, live);
     assertWorking(state, OLD, live);
-    const noted = readAttempt(state);
-    assert.equal(noted.reason, 'rolled-back', 'status can say that an earlier replacement was interrupted');
-    assert.deepEqual([noted.from, noted.to], [OLD, NEW]);
-    assert.match(noted.detail, /interrupted/);
+    assert.equal(readAttempt(state), null, `${live}: an interrupted replacement is not a failed one, so nothing holds back the next try`);
     if (live === 'absent') assert.equal(calls, 0);
   }
 });
 
-test('an interrupted replacement whose new copy is complete and passes its checks is kept, and the old one dropped', async t => {
+test('an interrupted replacement whose new copy is complete and passes its checks is kept, and the old one is kept as the way back', async t => {
   const state = world(t);
   setAside(state, { from: OLD, to: NEW });
   installEnv(state, NEW);
   assert.deepEqual(await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) }), { state: 'committed' });
-  assertWorking(state, NEW, 'committed');
+  assertWorking(state, NEW, 'committed', { kept: OLD });
+  assert.deepEqual(keptReplacement(state) && [keptReplacement(state).from, keptReplacement(state).to], [OLD, NEW]);
   assert.deepEqual(await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) }), { state: 'none' }, 'a second start finds nothing to do');
 });
 
@@ -265,7 +267,7 @@ test('recovery waits for a uv that is still working in the tool folder instead o
   const state = world(t);
   setAside(state, { from: OLD, to: NEW });
   fs.writeFileSync(path.join(state, 'uv', 'tools', '.lock'), '');
-  const flock = ['/usr/bin/flock', '/bin/flock', '/opt/homebrew/bin/flock', '/usr/local/bin/flock'].find(item => fs.existsSync(item));
+  const flock = findFlock();
   if (!flock) { t.skip('no flock command on this machine'); return; }
   let held = 3;
   const asked = [];
@@ -286,7 +288,7 @@ test('recovery waits for a uv that is still working in the tool folder instead o
 });
 
 test('uv\'s lock is held by a uv that runs and not by one that was killed and is only waiting to be collected', { skip: !hasProc && 'needs /proc' }, async t => {
-  const flock = ['/usr/bin/flock', '/bin/flock', '/opt/homebrew/bin/flock', '/usr/local/bin/flock'].find(item => fs.existsSync(item));
+  const flock = findFlock();
   if (!flock) { t.skip('no flock command on this machine'); return; }
   const state = path.join(scratch(t), 'state'), lock = path.join(state, 'uv', 'tools', '.lock');
   fs.mkdirSync(path.dirname(lock), { recursive: true });
@@ -358,7 +360,7 @@ test('a failed automatic attempt is not repeated at once: downloads after ten mi
 
 // ---- installDependencies, whole: no failure leaves the host without an Omnigent -----------------
 
-test('a replacement fetches first, installs offline, drops the old copy last, and ends with the new copy working', async t => {
+test('a replacement fetches first, installs offline, keeps the old copy last as the way back, and ends with the new copy working', async t => {
   const state = world(t), uv = standInUv(state);
   const result = await installDependencies(worldOptions(state, uv));
   assert.equal(result.ok, true, JSON.stringify(result.issues));
@@ -373,7 +375,7 @@ test('a replacement fetches first, installs offline, drops the old copy last, an
   assert.deepEqual(result.installed, ['omnigent']);
   assert.equal(result.changed, true);
   assert.deepEqual(result.upgrade, { state: 'applied', from: OLD, to: NEW });
-  assertWorking(state, NEW, 'replaced');
+  assertWorking(state, NEW, 'replaced', { kept: OLD });
   assert.equal(readAttempt(state), null, 'nothing is pending any more');
 });
 
@@ -385,7 +387,7 @@ test('with the kit\'s lock the packages are fetched against their hashes and the
   const [warm, tool] = uv.calls;
   assert.deepEqual(warm.args.slice(-3), ['--require-hashes', '--requirement', lock]);
   assert.equal(tool.args.at(-1), `omnigent==${NEW}`, 'the package spec stays the last argument (the kit adds --constraints before it)');
-  assertWorking(state, NEW, 'replaced');
+  assertWorking(state, NEW, 'replaced', { kept: OLD });
 });
 
 test('a download that fails leaves the old copy untouched and says why, with a retry later', async t => {
@@ -415,7 +417,7 @@ test('a download that fails leaves the old copy untouched and says why, with a r
   const later = await installDependencies(worldOptions(state, standInUv(state)));
   assert.equal(later.ok, true);
   assert.deepEqual(later.upgrade, { state: 'applied', from: OLD, to: NEW }, 'ten minutes later it is tried again, and works');
-  assertWorking(state, NEW, 'replaced');
+  assertWorking(state, NEW, 'replaced', { kept: OLD });
 });
 
 test('a timed out download is told apart, and an unusable scratch folder does not make a replacement fail half way', async t => {
@@ -453,7 +455,7 @@ test('uv failing after it resolved the packages (it removed the launchers and le
 
   const explicit = await installDependencies(worldOptions(state, standInUv(state, { tool: 'fail-after-removal' }), { update: true }));
   assert.equal(explicit.ok, false);
-  assert.match(explicit.issues[0], /Installing 0\.23\.0 failed \(Failed to download 'omnigent==0\.23\.0': HTTP status client error \(404 Not Found\) for url \(http:\/\/127\.0\.0\.1:9\)\); the old copy was put back unchanged\. Run pi-omnigent repair --update to try again\. \(OMNIGENT_UPGRADE_PENDING\)/);
+  assert.match(explicit.issues[0], /Installing 0\.23\.0 failed \(Failed to download 'omnigent==0\.23\.0': HTTP status client error \(404 Not Found\) for url \(http:\/\/127\.0\.0\.1:9\)\); the old copy was put back unchanged\. Run pi-omnigent repair --update to try again\. Run it in an ordinary terminal, not inside a conversation on the plugin's host\. \(OMNIGENT_UPGRADE_PENDING\)/);
   assert.equal(explicit.issues.length, 1, 'the generic installation failure text does not repeat it');
   assertWorking(state, OLD, 'rolled back again');
 });
@@ -522,14 +524,28 @@ test('killed in the middle of the install: the next start puts the old copy back
   assert.equal(replacementInProgress(state), true);
   assert.equal(journal(state).phase, 'installing');
 
+  // The download fails this time: the old copy that recovery put back is the one that serves, and what is recorded is this download.
   const uv = standInUv(state, { warm: 'fail' });
   const next = await installDependencies(worldOptions(state, uv));
   assert.ok(next.steps.some(step => step.action === 'recovery' && step.status === 'restored'));
   assert.equal(next.ok, true);
   assert.equal(next.omnigent.version, OLD, 'the old Omnigent serves again');
   assertWorking(state, OLD, 'recovered');
-  assert.equal(next.upgrade.reason, 'rolled-back', 'and the next try waits, with the reason known');
-  assert.equal(uv.calls.length, 0, 'the interrupted attempt is not repeated at once');
+  assert.equal(next.upgrade.reason, 'download-failed', 'the attempt that failed is the new download, not the one that was killed');
+  assert.deepEqual(uv.calls.map(call => call.args[0]), ['pip'], 'a killed attempt is not a failed one: the same start tried again at once');
+});
+
+test('killed in the middle of the install: the same start recovers, replaces again, and no six-hour wait is recorded', async t => {
+  const state = world(t);
+  await killedMidInstall(state);
+  const uv = standInUv(state);
+  const next = await installDependencies(worldOptions(state, uv));
+  assert.ok(next.steps.some(step => step.action === 'recovery' && step.status === 'restored'));
+  assert.equal(next.ok, true);
+  assert.deepEqual(next.upgrade, { state: 'applied', from: OLD, to: NEW });
+  assert.deepEqual(uv.calls.map(call => call.args.slice(0, 2).join(' ')), ['pip install', 'tool install']);
+  assert.equal(readAttempt(state), null, 'an interrupted replacement leaves no record that holds back the next try');
+  assertWorking(state, NEW, 'replaced again', { kept: OLD });
 });
 
 test('killed after uv finished but before the check: the next start keeps the new copy if it passes, no second download', async t => {
@@ -542,7 +558,7 @@ test('killed after uv finished but before the check: the next start keeps the ne
   assert.ok(next.steps.some(step => step.action === 'recovery' && step.status === 'committed'));
   assert.equal(next.ok, true);
   assert.equal(uv.calls.length, 0, 'nothing is fetched or installed again');
-  assertWorking(state, NEW, 'committed');
+  assertWorking(state, NEW, 'committed', { kept: OLD });
   assert.equal('upgrade' in next, false, 'no drift left');
 });
 
@@ -550,12 +566,12 @@ test('two starts of Pi Web at once cannot replace the copy twice: the second fin
   const state = world(t);
   await killedMidInstall(state);
   fs.writeFileSync(path.join(state, 'uv', 'tools', '.lock'), '');
-  const flock = ['/usr/bin/flock', '/bin/flock', '/opt/homebrew/bin/flock', '/usr/local/bin/flock'].find(item => fs.existsSync(item));
+  const flock = findFlock({ PATH: '' });
   if (!flock) { t.skip('no flock command on this machine'); return; }
   // uv (the orphan of the killed process) still holds the tool folder's lock: the new start refuses to touch it.
   const uv = standInUv(state);
   const run = async (command, args, options) => (command === flock ? { code: 75 } : uv.run(command, args, options));
-  const refused = await installDependencies(worldOptions(state, { run }));
+  const refused = await installDependencies(worldOptions(state, { run, recovery: { lockWaitMs: 20, sleep: async () => { await new Promise(resolve => setTimeout(resolve, 10)); } } }));
   assert.equal(refused.ok, false);
   assert.match(refused.issues[0], /being replaced by another process/);
   assert.equal(markerOf(asideOf(state)), OLD, 'the old copy is where it was');
@@ -571,7 +587,7 @@ test('a managed copy with a missing or unreadable core distribution is replaced,
     assert.equal(result.ok, true, `${damaged}: ${JSON.stringify(result.issues)}`);
     assert.deepEqual(uv.calls.map(call => call.args.slice(0, 2).join(' ')), ['pip install', 'tool install'], damaged);
     assert.deepEqual(result.upgrade, { state: 'applied', from: NEW, to: NEW, damage: damaged === 'no-metadata' ? 'missing-core-distribution' : damaged }, damaged);
-    assertWorking(state, NEW, damaged);
+    assertWorking(state, NEW, damaged, { kept: NEW });
     assert.equal(fs.existsSync(path.join(toolDir(state), 'lib', 'python3.12', 'site-packages', 'stray-1.0.dist-info')), false, 'a fresh environment has no stray folder');
   }
 });
@@ -604,4 +620,309 @@ test('a copy the plugin did not install (no receipt naming omnigent) stays fail-
     discover: async () => ({ ...(await discoverFrom(foreign)()), omnigent: { available: true, path: '/usr/local/bin/omnigent', version: NEW, python: '/opt/omnigent/bin/python' } }) }));
   assert.equal(away.ok, false, 'an image Omnigent outside the state directory is never the plugin\'s to repair');
   assert.equal(fs.existsSync(asideOf(foreign)), false);
+});
+
+// ---- where flock is, and what "no answer" means (the plugin's lock on uv's tool folder) --------------
+
+test('flock is looked for on PATH first (absolute entries only), then in the kit\'s own bin folder, then in the usual places', t => {
+  const root = scratch(t);
+  const make = (...parts) => {
+    const file = path.join(root, ...parts, 'flock');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '#!/bin/sh\n', { mode: 0o755 });
+    return file;
+  };
+  const onPath = make('on-path'), kit = make('kit', 'bin');
+  fs.mkdirSync(path.join(root, 'plain', 'flock'), { recursive: true }); // a folder called flock is no command
+  fs.mkdirSync(path.join(root, 'plain2'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'plain2', 'flock'), '#!/bin/sh\n', { mode: 0o644 }); // not executable
+  const env = { PATH: ['relative/dir', '', path.join(root, 'plain'), path.join(root, 'plain2'), path.dirname(onPath)].join(path.delimiter), PI_AGENT_HOME: path.join(root, 'kit') };
+  assert.equal(findFlock(env), onPath, 'PATH is searched first, as the shell would, skipping what is no command');
+  assert.equal(findFlock({ ...env, PATH: 'relative/dir' }), kit, 'then the Pi Agent kit\'s bin folder, where its stand-in for the Mac is');
+  const usual = ['/usr/bin', '/bin', '/opt/homebrew/bin', '/usr/local/bin'].map(directory => path.join(directory, 'flock')).find(file => fs.existsSync(file)) ?? null;
+  assert.equal(findFlock({ PATH: 'relative/dir' }), usual, 'then the usual places, and null when there is none');
+  assert.equal(findFlock({}), usual);
+  assert.equal(findFlock(undefined), findFlock(process.env));
+});
+
+test('uv\'s lock has three answers, held, free and cannot-tell, and a missing answer is never read as free', async t => {
+  const state = path.join(scratch(t), 'state'), lock = path.join(state, 'uv', 'tools', '.lock'), flock = '/stand-in/flock';
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const asked = [];
+  const answering = code => async (command, args) => { asked.push([command, ...args]); return { code }; };
+  assert.equal(await toolLockHeld(state, answering(0), { flock: null }), false, 'no lock file: uv never ran here, whatever flock is');
+  assert.deepEqual(asked, [], 'and nothing was run');
+  fs.writeFileSync(lock, '');
+  assert.equal(await toolLockHeld(state, answering(75), { flock }), true);
+  assert.equal(await toolLockHeld(state, answering(0), { flock }), false);
+  assert.deepEqual(asked[0], [flock, '-n', '-E', '75', lock, 'true']);
+  assert.equal(await toolLockHeld(state, answering(1), { flock }), null, 'flock itself failed (it could not open the file)');
+  assert.equal(await toolLockHeld(state, answering(127), { flock }), null);
+  assert.equal(await toolLockHeld(state, async () => ({ code: null, error: 'TIMEOUT' }), { flock }), null);
+  assert.equal(await toolLockHeld(state, async () => { throw new Error('boom'); }, { flock }), null);
+  assert.equal(await toolLockHeld(state, answering(0), { flock: null }), null, 'a lock file and no flock command at all');
+  assert.equal(await toolLockHeld(state, undefined, { flock }), null);
+});
+
+test('flock is found where the kit puts it on a Mac, with an empty PATH, and the answer it gives is the one that counts', { skip: !findFlock() && 'no flock command on this machine' }, async t => {
+  const root = scratch(t), state = path.join(root, 'state'), kit = path.join(root, 'kit'), lock = path.join(state, 'uv', 'tools', '.lock');
+  fs.mkdirSync(path.join(kit, 'bin'), { recursive: true });
+  // The kit's stand-in takes the same words (flock -n -E code file command...); this one hands them to the real flock.
+  fs.writeFileSync(path.join(kit, 'bin', 'flock'), `#!/bin/sh\nexec ${findFlock()} "$@"\n`, { mode: 0o755 });
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, '');
+  const env = { PATH: '', PI_AGENT_HOME: kit };
+  assert.equal(findFlock(env), path.join(kit, 'bin', 'flock'));
+  assert.equal(await toolLockHeld(state, runCommand, { env }), false, 'free');
+  const holder = spawn(findFlock(), ['-o', lock, '-c', 'echo HELD; exec sleep 100'], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  t.after(() => { try { process.kill(-holder.pid, 'SIGKILL'); } catch { /* gone */ } });
+  await new Promise((resolve, reject) => { holder.stdout.once('data', resolve); holder.once('error', reject); });
+  assert.equal(await toolLockHeld(state, runCommand, { env }), true, 'held, through the kit\'s command');
+});
+
+test('with no flock command recovery cannot tell whether uv still works there: it waits, then refuses, and moves nothing', async t => {
+  const state = world(t);
+  setAside(state, { from: OLD, to: NEW });
+  fs.writeFileSync(path.join(state, 'uv', 'tools', '.lock'), '');
+  const sleeps = [];
+  const unknown = await recoverInterrupted({ stateDir: state, run: standInUv(state).run, flock: null, lockWaitMs: 5, verifyLive: async () => assert.fail('nothing is judged while it is not known'),
+    sleep: async ms => { sleeps.push(ms); await new Promise(resolve => setTimeout(resolve, 10)); } });
+  assert.equal(unknown.state, 'busy');
+  assert.equal(unknown.unknown, true);
+  assert.match(unknown.detail, /cannot be told/);
+  assert.ok(sleeps.length >= 1, 'it waited before giving up');
+  assert.equal(markerOf(asideOf(state)), OLD, 'the old copy is where it was');
+  // uv never ran here (no lock file): there is nothing to wait for, and no flock command is needed to know it.
+  const clean = world(t);
+  setAside(clean, { from: OLD, to: NEW });
+  assert.deepEqual(await recoverInterrupted({ stateDir: clean, run: standInUv(clean).run, flock: null, verifyLive: async () => false }), { state: 'restored' });
+  assertWorking(clean, OLD, 'restored');
+
+  const refused = world(t);
+  await killedMidInstall(refused);
+  fs.writeFileSync(path.join(refused, 'uv', 'tools', '.lock'), '');
+  const uv = standInUv(refused);
+  const result = await installDependencies(worldOptions(refused, uv, { recovery: { flock: null, lockWaitMs: 5, sleep: async () => { await new Promise(resolve => setTimeout(resolve, 10)); } } }));
+  assert.equal(result.ok, false);
+  assert.match(result.issues[0], /no flock command was found/);
+  assert.match(result.issues[0], /pi-omnigent repair/);
+  assert.equal(uv.calls.length, 0);
+  assert.equal(markerOf(asideOf(refused)), OLD);
+});
+
+// ---- the record of an earlier failure is read, not rewritten (the back-off window does not slide) --------
+
+test('a start that is blocked by the record of an earlier failure leaves that record as it is, so the window ends when it was meant to', async t => {
+  const state = world(t);
+  const file = path.join(state, 'replace', 'attempt.json');
+  const failedAt = Date.now() - 5 * 3_600_000;
+  writeAttempt(state, { state: 'pending', from: OLD, to: NEW, reason: 'verify-failed', detail: 'it reports 0.99.0' }, () => failedAt);
+  const before = fs.readFileSync(file, 'utf8');
+  for (let start = 1; start <= 3; start++) {
+    const uv = standInUv(state);
+    const result = await installDependencies(worldOptions(state, uv));
+    assert.equal(result.upgrade.reason, 'verify-failed', `start ${start}`);
+    assert.equal(result.upgrade.detail, 'it reports 0.99.0');
+    assert.equal(uv.calls.length, 0, `start ${start}: not tried again`);
+    assert.equal(fs.readFileSync(file, 'utf8'), before, `start ${start}: attempt.json is byte for byte what the failure wrote`);
+  }
+  assert.equal(readAttempt(state).at, failedAt, 'it still says when the attempt failed');
+  // Six hours after the failure (not after the last start) the next start tries again, and this time it works.
+  writeAttempt(state, { state: 'pending', from: OLD, to: NEW, reason: 'verify-failed', detail: 'it reports 0.99.0' }, () => Date.now() - 6 * 3_600_000 - 1000);
+  const uv = standInUv(state);
+  const later = await installDependencies(worldOptions(state, uv));
+  assert.deepEqual(later.upgrade, { state: 'applied', from: OLD, to: NEW });
+  assert.equal(uv.calls.length, 2, 'fetched and installed');
+  assert.equal(readAttempt(state), null);
+});
+
+test('a failure that is new is recorded with its own time, also when an older record of the same upgrade expired', async t => {
+  const state = world(t);
+  writeAttempt(state, { state: 'pending', from: OLD, to: NEW, reason: 'download-failed', detail: 'old' }, () => Date.now() - 3_600_000);
+  const before = Date.now();
+  const result = await installDependencies(worldOptions(state, standInUv(state, { warm: 'fail' })));
+  assert.equal(result.upgrade.reason, 'download-failed');
+  assert.match(result.upgrade.detail, /Connection refused/);
+  const record = readAttempt(state);
+  assert.ok(record.at >= before, 'the new failure starts its own window');
+  assert.match(record.detail, /Connection refused/);
+});
+
+// ---- the old copy is kept as the way back --------------------------------------------------------------
+
+test('keepAside moves the old copy to omnigent.previous with a record of what it was, and the next accepted copy takes its place', async t => {
+  const state = world(t);
+  assert.equal((await keepAside(state)).ok, false, 'nothing is set aside');
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  const keptAt = Date.parse('2026-12-18T10:00:00Z');
+  assert.deepEqual(await keepAside(state, { now: () => keptAt }), { ok: true });
+  assertWorking(state, NEW, 'kept', { kept: OLD });
+  assert.equal(replacementInProgress(state), false, 'a kept copy is not a replacement in progress');
+  assert.deepEqual(keptReplacement(state), { from: OLD, to: NEW, keptAt });
+  const record = JSON.parse(fs.readFileSync(path.join(state, 'replace', 'previous.json'), 'utf8'));
+  assert.deepEqual(record.links.map(link => link.name).sort(), ['omni', 'omnigent']);
+  // The next replacement: the copy it replaces is kept and the one kept before is gone, once the new one is accepted.
+  setAside(state, { from: NEW, to: '0.24.0' });
+  assert.equal(markerOf(previousOf(state)), OLD, 'while the next copy is only being installed, the kept one stays');
+  installEnv(state, '0.24.0');
+  assert.deepEqual(await keepAside(state, { now: () => keptAt + 1 }), { ok: true });
+  assert.equal(markerOf(previousOf(state)), NEW);
+  assert.deepEqual(dirs(state), ['omnigent', 'omnigent.previous']);
+  assert.deepEqual(keptReplacement(state), { from: NEW, to: '0.24.0', keptAt: keptAt + 1 });
+});
+
+test('releasePrevious deletes the kept copy and its record, and with nothing kept only says so', async t => {
+  const state = world(t);
+  assert.deepEqual(await releasePrevious(state), { ok: true, released: false });
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  await keepAside(state);
+  assert.deepEqual(await releasePrevious(state), { ok: true, released: true });
+  assertWorking(state, NEW, 'released');
+  assert.equal(keptReplacement(state), null);
+  assert.equal(fs.existsSync(path.join(state, 'replace', 'previous.json')), false);
+  assert.deepEqual(await releasePrevious(state), { ok: true, released: false });
+});
+
+test('a kept copy that no host ever connected from is released by the first start after a week, and not before', async t => {
+  const state = world(t);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  const keptAt = Date.now();
+  await keepAside(state, { now: () => keptAt });
+  const options = at => ({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state), now: () => at });
+  assert.deepEqual(await recoverInterrupted(options(keptAt + KEPT_MAX_AGE_MS - 1)), { state: 'none' });
+  assertWorking(state, NEW, 'a week less a millisecond', { kept: OLD });
+  assert.deepEqual(await recoverInterrupted(options(keptAt + KEPT_MAX_AGE_MS)), { state: 'none' });
+  assertWorking(state, NEW, 'a week', {});
+  assert.equal(KEPT_MAX_AGE_MS, 7 * 24 * 3_600_000);
+  // A kept copy whose record is gone is dated by the folder.
+  const lost = world(t);
+  setAside(lost, { from: OLD, to: NEW });
+  installEnv(lost, NEW);
+  await keepAside(lost);
+  fs.unlinkSync(path.join(lost, 'replace', 'previous.json'));
+  const found = keptReplacement(lost);
+  assert.deepEqual([found.from, found.to], ['', '']);
+  assert.ok(Math.abs(found.keptAt - Date.now()) < 60_000);
+});
+
+test('restorePrevious swaps the kept copy back for the live one, with the launcher links, and leaves nothing to put back again', async t => {
+  const state = world(t);
+  assert.equal((await restorePrevious(state)).ok, false, 'nothing kept');
+  assertWorking(state, OLD, 'untouched');
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  await keepAside(state);
+  for (const name of ['omnigent', 'omni']) fs.unlinkSync(launcher(state, name)); // links that point somewhere else are made right again
+  fs.symlinkSync('/nowhere', launcher(state, 'omnigent'));
+  assert.deepEqual(await restorePrevious(state), { ok: true });
+  assertWorking(state, OLD, 'back');
+  assert.equal(keptReplacement(state), null);
+  assert.equal(fs.existsSync(path.join(state, 'replace', 'previous.json')), false);
+  assert.equal(replacementInProgress(state), false);
+  assert.equal((await restorePrevious(state)).ok, false, 'and only once');
+});
+
+test('restorePrevious refuses while a replacement is still waiting to be finished', async t => {
+  const state = world(t);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  await keepAside(state);
+  setAside(state, { from: NEW, to: '0.24.0' });
+  const refused = await restorePrevious(state);
+  assert.equal(refused.ok, false);
+  assert.match(refused.detail, /still waiting/);
+  assert.equal(markerOf(previousOf(state)), OLD, 'the kept copy is where it was');
+});
+
+test('an interrupted rollback is finished or undone by the ordinary recovery: the kept copy is never lost', async t => {
+  // What restorePrevious leaves when it is killed after moving the kept copy beside the tool folder: the old copy
+  // set aside, with its journal. A live copy that still verifies wins and the old one is kept again; none puts it back.
+  for (const live of ['verified', 'absent']) {
+    const state = world(t);
+    setAside(state, { from: OLD, to: NEW });
+    installEnv(state, NEW);
+    await keepAside(state);
+    fs.renameSync(previousOf(state), asideOf(state));
+    fs.writeFileSync(path.join(state, 'replace', 'journal.json'), JSON.stringify({ schema: 1, phase: 'installing', from: NEW, to: OLD, links: [] }));
+    if (live === 'absent') fs.rmSync(toolDir(state), { recursive: true });
+    const recovered = await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) });
+    if (live === 'verified') { assert.equal(recovered.state, 'committed'); assertWorking(state, NEW, live, { kept: OLD }); }
+    else { assert.equal(recovered.state, 'restored'); assertWorking(state, OLD, live); }
+  }
+});
+
+test('a replacement keeps the old copy as the way back, runs the import check on the new copy only, and drops the older kept copy when it is accepted', async t => {
+  const state = world(t);
+  const seen = [];
+  const smoke = async (entry, context) => { seen.push({ entry, stateDir: context.stateDir, hasEnv: typeof context.env === 'object', hasRun: typeof context.run === 'function', working: working(state).version }); return { ok: true }; };
+  const first = await installDependencies(worldOptions(state, standInUv(state), { smoke }));
+  assert.equal(first.ok, true);
+  assert.equal(seen.length, 1);
+  assert.deepEqual([seen[0].entry.version, seen[0].entry.python, seen[0].stateDir, seen[0].hasEnv, seen[0].hasRun, seen[0].working],
+    [NEW, path.join(toolDir(state), 'bin', 'python'), state, true, true, NEW], 'the new copy, already in place');
+  assertWorking(state, NEW, 'replaced', { kept: OLD });
+  assert.deepEqual(keptReplacement(state) && [keptReplacement(state).from, keptReplacement(state).to], [OLD, NEW]);
+  // A second replacement that fails leaves the kept copy where it is; one that is accepted takes its place.
+  const failing = await installDependencies(worldOptions(state, standInUv(state, { tool: 'fail-early' }), { update: true, smoke }));
+  assert.equal(failing.ok, false);
+  assertWorking(state, NEW, 'rolled back', { kept: OLD });
+  const again = await installDependencies(worldOptions(state, standInUv(state), { update: true, smoke }));
+  assert.equal(again.ok, true, JSON.stringify(again.issues));
+  assertWorking(state, NEW, 'replaced again', { kept: NEW });
+});
+
+test('a new copy that cannot import what the host runs is not accepted: the old copy goes back, and the reason is verify-failed', async t => {
+  const state = world(t);
+  const detail = 'omnigent.host.connect cannot be imported (ModuleNotFoundError: websockets)';
+  const smoke = async () => ({ ok: false, detail });
+  const result = await installDependencies(worldOptions(state, standInUv(state), { smoke }));
+  assert.equal(result.ok, true, 'at a start of Pi Web the old Omnigent simply goes on serving');
+  assert.equal(result.upgrade.reason, 'verify-failed');
+  assert.equal(result.upgrade.detail, `the new copy does not start: ${detail}`);
+  assert.deepEqual(result.installed, []);
+  assert.equal(result.omnigent.version, OLD);
+  assertWorking(state, OLD, 'rolled back');
+  assert.equal(readAttempt(state).reason, 'verify-failed', 'and it waits six hours like every other failed check');
+
+  const explicit = await installDependencies(worldOptions(state, standInUv(state), { update: true, smoke: async () => { throw new Error('boom'); } }));
+  assert.equal(explicit.ok, false);
+  assert.match(explicit.issues[0], /the new copy does not start: the import check could not be run/);
+  assertWorking(state, OLD, 'rolled back again');
+});
+
+test('the import check is only run for a copy that passed the guard and reports the wanted release', async t => {
+  for (const tool of ['broken-new', 'wrong-version', 'fail-early']) {
+    const state = world(t);
+    let calls = 0;
+    await installDependencies(worldOptions(state, standInUv(state, { tool }), { smoke: async () => { calls++; return { ok: true }; } }));
+    assert.equal(calls, 0, tool);
+  }
+});
+
+test('a copy that an interrupted replacement left live is accepted only if it also passes the import check, else the old copy is put back', async t => {
+  const state = world(t);
+  assert.equal((await killedMidInstall(state)).signal, 'SIGKILL');
+  installEnv(state, NEW);
+  const asked = [];
+  const refused = await installDependencies(worldOptions(state, standInUv(state, { warm: 'fail' }), { smoke: async (entry, options) => {
+    asked.push([entry.version, path.isAbsolute(entry.python), options.stateDir === state]);
+    return { ok: false, detail: 'omnigent.host.connect cannot be imported (ModuleNotFoundError: websockets)' };
+  } }));
+  assert.deepEqual(asked, [[NEW, true, true]], 'asked once, about the live copy');
+  assert.ok(refused.steps.some(step => step.action === 'recovery' && step.status === 'restored'));
+  assertWorking(state, OLD, 'the copy that does not start is not kept');
+  assert.equal(keptReplacement(state), null);
+});
+
+test('a start that finds a replacement interrupted before it was judged keeps the old copy as well', async t => {
+  const state = world(t);
+  const killed = await killedMidInstall(state);
+  assert.equal(killed.signal, 'SIGKILL');
+  installEnv(state, NEW);
+  const next = await installDependencies(worldOptions(state, standInUv(state)));
+  assert.ok(next.steps.some(step => step.action === 'recovery' && step.status === 'committed'));
+  assertWorking(state, NEW, 'committed', { kept: OLD });
 });

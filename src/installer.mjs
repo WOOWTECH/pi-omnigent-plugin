@@ -3,10 +3,11 @@ import { access, mkdir, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { probeTimeoutMs } from './common.mjs';
+import { DEFAULT_OUTPUT_LIMIT, probeTimeoutMs } from './common.mjs';
 import { ensureMaintenance, MAINTENANCE_REASON } from './maintenance.mjs';
 import { isManaged, managedDamage, managedToolDir, omnigentDrift, replacementShortage, settleToolIdle } from './upgrade.mjs';
 import { clearAttempt, recentFailure, recoverInterrupted, startReplacement, summarizeUvError, writeAttempt } from './replace.mjs';
+import { smokeImport } from './smoke.mjs';
 import { upgradeSentence } from './upgrade-text.mjs';
 
 // Pinned releases are changed deliberately, never resolved through "latest" at runtime.
@@ -60,13 +61,18 @@ async function locate(name, env, candidates = []) {
   return null;
 }
 
-/** Executes an argv array. Raw output is never included in installation status. */
-export async function runCommand(command, args, { env = process.env, cwd, timeoutMs = 600_000 } = {}) {
+/**
+ * Executes an argv array. Raw output is never included in installation status. Each stream keeps its first
+ * `maxOutputChars` characters (DEFAULT_OUTPUT_LIMIT unless asked for more); a result whose output was cut
+ * says `truncated: true`, so a caller that needs all of it (the process list) can refuse a part.
+ */
+export async function runCommand(command, args, { env = process.env, cwd, timeoutMs = 600_000, maxOutputChars = DEFAULT_OUTPUT_LIMIT } = {}) {
   return new Promise(resolve => {
     let child;
     let settled = false;
     let stdout = '';
     let stderr = '';
+    let truncated = false;
     let timer;
     let killTimer;
     const finish = result => {
@@ -74,7 +80,12 @@ export async function runCommand(command, args, { env = process.env, cwd, timeou
       settled = true;
       clearTimeout(timer);
       clearTimeout(killTimer);
-      resolve({ stdout, stderr, ...result });
+      resolve({ stdout, stderr, ...result, ...(truncated ? { truncated: true } : {}) });
+    };
+    const keep = (text, chunk) => {
+      const piece = String(chunk);
+      if (text.length + piece.length > maxOutputChars) truncated = true;
+      return text.length < maxOutputChars ? text + piece.slice(0, maxOutputChars - text.length) : text;
     };
     try {
       child = spawn(command, args, { env: environment(env), cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -82,8 +93,8 @@ export async function runCommand(command, args, { env = process.env, cwd, timeou
       finish({ code: null, error: error.code ?? 'SPAWN_FAILED' });
       return;
     }
-    child.stdout.on('data', chunk => { if (stdout.length < 65_536) stdout += String(chunk).slice(0, 65_536 - stdout.length); });
-    child.stderr.on('data', chunk => { if (stderr.length < 65_536) stderr += String(chunk).slice(0, 65_536 - stderr.length); });
+    child.stdout.on('data', chunk => { stdout = keep(stdout, chunk); });
+    child.stderr.on('data', chunk => { stderr = keep(stderr, chunk); });
     child.on('error', error => finish({ code: null, error: error.code ?? 'SPAWN_FAILED' }));
     child.on('close', (code, signal) => finish({ code, signal }));
     timer = setTimeout(() => {
@@ -228,7 +239,7 @@ export async function installDependencies(options = {}) {
   }
 }
 
-async function installOnce({ update = false, env = process.env, home, stateDir, run = runCommand, discover: find = discover, platform = process.platform, arch = process.arch, onProgress, fresh = false, maintenance = ensureMaintenance, inUse = settleToolIdle, diskLow = replacementShortage, hostStopped = false } = {}, hold) {
+async function installOnce({ update = false, env = process.env, home, stateDir, run = runCommand, discover: find = discover, platform = process.platform, arch = process.arch, onProgress, fresh = false, maintenance = ensureMaintenance, inUse = settleToolIdle, diskLow = replacementShortage, hostStopped = false, smoke = smokeImport, recovery: recoveryOptions = {} } = {}, hold) {
   env = environment(env);
   home = path.resolve(home || env.HOME || homedir());
   stateDir = path.resolve(stateDir || env.PI_OMNIGENT_STATE_DIR || defaultStateDir(env, home));
@@ -243,6 +254,9 @@ async function installOnce({ update = false, env = process.env, home, stateDir, 
   let maintenancePreservation = { ok: false, state: 'not-checked' };
   // Set when a managed Omnigent of another version than the pin was found: applied, or pending.
   let upgrade = null;
+  // Set when the pending state is only the record of an earlier failed attempt, read back: that record keeps its
+  // own time. Writing it again at every start would move the end of its back-off window with each start.
+  let replayed = false;
   const report = (dependency, action, status) => {
     const step = { dependency, action, status };
     steps.push(step);
@@ -261,13 +275,17 @@ async function installOnce({ update = false, env = process.env, home, stateDir, 
   if (issues.length) return result();
   // A replacement that was interrupted (the process was killed, the machine restarted) left the old copy
   // beside the tool directory: finish it before anything else looks at the installation.
-  const recovery = await recoverInterrupted({ stateDir, run, verifyLive: async () => {
+  const recovery = await recoverInterrupted({ stateDir, run, env, ...recoveryOptions, verifyLive: async () => {
     const found = { ...blankDiscovery(), ...await find(env, { fresh: true }) };
     if (!found.omnigent?.available || !sameRelease(found.omnigent.version, versions.omnigent)) return false;
-    return (await maintenance(found.omnigent, { stateDir, env, run }))?.ok === true;
+    if ((await maintenance(found.omnigent, { stateDir, env, run }))?.ok !== true) return false;
+    // The process that was killed may not have got as far as importing what a host needs: a copy is accepted here on the same terms.
+    return (await smoke(found.omnigent, { stateDir, env, run }))?.ok === true;
   } });
   if (recovery.state === 'busy') {
-    issues.push('Omnigent is being replaced by another process (uv is still working in the plugin\'s tool folder). Try again in a minute; pi-omnigent repair finishes or undoes an interrupted replacement.');
+    issues.push(recovery.unknown
+      ? 'Omnigent was being replaced when the last start ended, and it cannot be told whether uv is still working in the plugin\'s tool folder: no flock command was found (util-linux flock on Linux; on a Mac the Pi Agent kit provides one, or run brew install flock). Make flock available, then run pi-omnigent repair, which finishes or undoes the interrupted replacement.'
+      : 'Omnigent is being replaced by another process (uv is still working in the plugin\'s tool folder). Try again in a minute; pi-omnigent repair finishes or undoes an interrupted replacement.');
     return result();
   }
   if (recovery.state === 'failed') {
@@ -294,7 +312,7 @@ async function installOnce({ update = false, env = process.env, home, stateDir, 
     let blocked = null, why = {};
     const failed = !update && recentFailure(stateDir, { from: before, to: versions.omnigent });
     if (drift?.newer && !update) blocked = 'newer-installed';
-    else if (failed) { blocked = failed.reason; why = { detail: failed.detail }; }
+    else if (failed) { blocked = failed.reason; why = { detail: failed.detail }; replayed = true; }
     else {
       const shortage = await diskLow(stateDir, { run });
       if (shortage) { blocked = 'low-disk'; why = typeof shortage === 'object' ? { free: shortage.free, needed: shortage.needed } : {}; }
@@ -446,13 +464,22 @@ async function installOnce({ update = false, env = process.env, home, stateDir, 
     // (or puts back) the old copy, which is checked again.
     const refused = replacement.refused;
     let reason = refused?.reason ?? null, detail = refused?.detail ?? '';
-    const accepted = !refused && installed.includes('omnigent') && maintenancePreservation?.ok === true && sameRelease(discovery.omnigent?.version, versions.omnigent);
-    if (accepted) { await replacement.swap.commit(); hold.swap = null; }
+    let accepted = !refused && installed.includes('omnigent') && maintenancePreservation?.ok === true && sameRelease(discovery.omnigent?.version, versions.omnigent);
+    // The guard reads files and --version reads one line. Whether the host starts is only known when the new
+    // interpreter has imported what the host runs (smoke.mjs); a copy that cannot is not worth keeping.
+    let smoked = { ok: true };
+    if (accepted) {
+      try { smoked = await smoke(discovery.omnigent, { stateDir, env, run }); } catch { smoked = { ok: false, detail: 'the import check could not be run' }; }
+      accepted = smoked?.ok === true;
+    }
+    // The old copy is not deleted: it is kept as the way back (pi-omnigent repair --rollback) until a host has connected from the new one.
+    if (accepted) { await replacement.swap.keep(); hold.swap = null; }
     else {
       if (!refused) {
         reason = uvFailure ? 'rolled-back' : 'verify-failed';
         detail = uvFailure || (!discovery.omnigent?.available ? 'the new Omnigent does not answer --version'
           : maintenancePreservation?.ok !== true ? `the maintenance guard refused it (${maintenancePreservation?.reason ?? 'unknown'})`
+          : smoked?.ok === false ? `the new copy does not start: ${smoked.detail ?? 'the import check failed'}`
           : `it reports ${discovery.omnigent.version}`);
         const back = await replacement.swap.rollback();
         hold.swap = null;
@@ -474,7 +501,7 @@ async function installOnce({ update = false, env = process.env, home, stateDir, 
     upgrade = { state: 'applied', from: before, to: String(discovery.omnigent?.version ?? versions.omnigent), ...(damage ? { damage } : {}) };
   }
   // What status shows about a pending upgrade (why it is pending), and not trying a failed one again at once.
-  if (upgrade?.state === 'pending') writeAttempt(stateDir, upgrade);
+  if (upgrade?.state === 'pending') { if (!replayed) writeAttempt(stateDir, upgrade); }
   else clearAttempt(stateDir);
   if (ENGINE_NAMES.some(name => discovery[name]?.available)) {
     if (!discovery.tmux?.available) issues.push(platform === 'darwin'
