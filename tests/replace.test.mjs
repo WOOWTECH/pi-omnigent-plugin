@@ -5,14 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { installDependencies } from '../src/installer.mjs';
+import { installDependencies, runCommand } from '../src/installer.mjs';
 import {
   RETRY_AFTER_MS, asideDir, clearAttempt, dropAside, putBack, readAttempt, recentFailure, recoverInterrupted, replacementInProgress, setAside,
-  startReplacement, summarizeUvError, warmCache, warmupMode, writeAttempt,
+  startReplacement, summarizeUvError, toolLockHeld, warmCache, warmupMode, writeAttempt,
 } from '../src/replace.mjs';
 import {
   NEW, OLD, asideOf, discardOf, discoverFrom, guardFrom, installEnv, launcher, markerOf, standInUv, toolDir, worldOptions, working,
 } from './helpers/fake-world.mjs';
+import { hasProc, startUnreaped, stateOf } from './helpers/unreaped.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -282,6 +283,23 @@ test('recovery waits for a uv that is still working in the tool folder instead o
   const stuck = await recoverInterrupted({ stateDir: other, run: async () => ({ code: 75 }), verifyLive: async () => assert.fail('nothing is judged while uv works'), lockWaitMs: 5, sleep: async () => { await new Promise(resolve => setTimeout(resolve, 10)); } });
   assert.equal(stuck.state, 'busy');
   assert.equal(replacementInProgress(other), true, 'nothing was moved');
+});
+
+test('uv\'s lock is held by a uv that runs and not by one that was killed and is only waiting to be collected', { skip: !hasProc && 'needs /proc' }, async t => {
+  const flock = ['/usr/bin/flock', '/bin/flock', '/opt/homebrew/bin/flock', '/usr/local/bin/flock'].find(item => fs.existsSync(item));
+  if (!flock) { t.skip('no flock command on this machine'); return; }
+  const state = path.join(scratch(t), 'state'), lock = path.join(state, 'uv', 'tools', '.lock');
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, '');
+  // Stands in for uv: a process that holds the flock itself (-o: what it starts does not inherit the lock) and is killed.
+  const uv = await startUnreaped(t, flock, ['-o', lock, '-c', 'echo "HELD $$"; exec sleep 100 >/dev/null 2>&1']);
+  const sleeper = Number((await uv.waitFor(/HELD (\d+)/))[1]);
+  t.after(() => { try { if (fs.readFileSync(`/proc/${sleeper}/cmdline`, 'utf8').startsWith('sleep')) process.kill(sleeper, 'SIGKILL'); } catch { /* gone */ } });
+  assert.equal(await toolLockHeld(state, runCommand), true, 'control: a uv that runs holds it');
+  await uv.kill9();
+  assert.equal(stateOf(uv.pid), 'Z');
+  // The kernel let go of the lock when the process died; the zombie that is left holds no descriptor.
+  assert.equal(await toolLockHeld(state, runCommand), false, 'a uv that is dead and only waits to be collected does not hold it');
 });
 
 test('a copy that cannot be put back is reported as failed and keeps the old one', async t => {

@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /**
@@ -92,23 +92,83 @@ export function safeError(error) {
   const code = error?.code;
   return code && /^[A-Z_0-9]+$/.test(code) ? `Operation failed (${code}).` : '操作未完成；請檢查插件狀態與登入／模型設定。';
 }
-function processIdentity(pid = process.pid) {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return { processStart: stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19],
-      bootId: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() };
-  } catch { return {}; }
+// `ps -p <pid>` answers in a few milliseconds; it is asked synchronously, so it is not waited for for long.
+const PS_TIMEOUT_MS = 5_000;
+/**
+ * What the system says about one process: { state, start } (a field is left out when it cannot be read), or null
+ * when neither can be read.
+ *   state  one letter. R, S, D, T and I are a process that exists; Z is a zombie, killed or finished and only
+ *          waiting for its parent to collect it; X is dead.
+ *   start  text that is the same for the whole life of a process and differs for a later process that is given
+ *          the same pid.
+ * Linux reads /proc/<pid>/stat: the state is the first field after the last ")" (the command name inside the
+ * parentheses may hold spaces and ")"), the start is the 20th, the start time in clock ticks since boot.
+ * Elsewhere (macOS has no /proc) `ps -o stat=,lstart=` answers, with TZ and LC_ALL fixed so that one process
+ * always prints the same text.
+ */
+export function processInfo(pid, { platform = process.platform, readFile = fs.readFileSync, ps = spawnSync, timeoutMs = PS_TIMEOUT_MS } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  let state, start;
+  if (platform === 'linux') {
+    let text;
+    try { text = String(readFile(`/proc/${pid}/stat`, 'utf8')); } catch { return null; }
+    const close = text.lastIndexOf(')');
+    if (close < 0) return null;
+    const fields = text.slice(close + 2).split(' ');
+    state = fields[0]; start = fields[19];
+  } else {
+    let answer;
+    try {
+      answer = ps('ps', ['-o', 'stat=,lstart=', '-p', String(pid)],
+        { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } });
+    } catch { return null; }
+    if (!answer || answer.error || answer.status !== 0) return null;
+    const [first, ...date] = String(answer.stdout ?? '').trim().split(/\s+/);
+    state = first?.[0]; start = date.join(' ');
+  }
+  const info = {};
+  if (/^[A-Za-z]$/.test(state ?? '')) info.state = state;
+  if (/^[0-9A-Za-z][0-9A-Za-z :.-]{0,63}$/.test(start ?? '')) info.start = start;
+  return Object.keys(info).length ? info : null;
 }
-function legacyLockAlive(file) {
+/**
+ * Can this pid still run something? No when no such process exists, and no when it is a zombie: kill(pid, 0)
+ * and the /proc entry both go on answering for a process that was killed and not yet collected by its parent,
+ * though it runs nothing and holds no lock and no file. A process whose state cannot be read counts as running:
+ * the answer fails closed, so nothing is taken from a process that may still hold it.
+ */
+export function processAlive(pid, { kill = process.kill.bind(process), info = processInfo } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { kill(pid, 0); } catch (error) { if (error?.code === 'ESRCH') return false; } // EPERM: it exists, under another user
+  return !/^[ZX]$/.test(info(pid)?.state ?? '');
+}
+/** What a lock records about its owner so that a later process can tell the owner from another one with the same pid. */
+function processIdentity(pid = process.pid, options) {
+  const start = processInfo(pid, options)?.start;
+  let bootId;
+  try { bootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { /* no boot id on this system */ }
+  return { ...(start ? { processStart: start } : {}), ...(bootId ? { bootId } : {}) };
+}
+/**
+ * Does the owner recorded in a lock directory (<lock>/owner.json: pid, start, boot) still run? The kernel lock in
+ * locked() is what keeps processes apart; this keeps out the one kind it cannot see, a process of an earlier
+ * release that wrote the marker without taking the kernel lock. A marker is stale when its process is gone, is a
+ * zombie (a lock owner killed with SIGKILL stays one for seconds while its parent is busy, and holds nothing),
+ * or was replaced by another process that got the pid (another start time, or another boot). A marker that cannot
+ * be read and a process whose state cannot be read count as live: this fails closed.
+ */
+export function legacyLockAlive(file, { identity = processIdentity, alive = processAlive, now = Date.now } = {}) {
   if (!fs.existsSync(file)) return false;
+  // No usable owner: the directory itself is the only sign of life, for as long as it was touched recently.
+  const recent = () => { try { return now() - fs.statSync(file).mtimeMs < 60_000; } catch { return false; } };
   try {
     const owner = readJSON(path.join(file, 'owner.json'));
-    if (!Number.isInteger(owner.pid) || owner.pid <= 1) return Date.now() - fs.statSync(file).mtimeMs < 60_000;
-    const identity = processIdentity(owner.pid);
-    if (owner.bootId && identity.bootId && owner.bootId !== identity.bootId) return false;
-    if (owner.processStart && identity.processStart && owner.processStart !== identity.processStart) return false;
-    try { process.kill(owner.pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
-  } catch { return Date.now() - fs.statSync(file).mtimeMs < 60_000; }
+    if (!Number.isInteger(owner.pid) || owner.pid <= 1) return recent();
+    const current = identity(owner.pid);
+    if (owner.bootId && current.bootId && owner.bootId !== current.bootId) return false;
+    if (owner.processStart && current.processStart && owner.processStart !== current.processStart) return false;
+    return alive(owner.pid);
+  } catch { return recent(); }
 }
 /** Kernel lock: pipe closure on parent exit releases it, regardless of PID reuse. */
 export async function locked(file, callback) {

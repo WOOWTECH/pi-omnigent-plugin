@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { cleanupUi, installUi, nativeSettingsPiWeb, readAdapter, runCommand, PI_WEB_BASE, PI_WEB_REPOSITORY, PI_WEB_VERSION } from '../bin/install-ui.mjs';
+import { hasProc, identityOf, startUnreaped } from './helpers/unreaped.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 function write(file, content, mode) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, content, mode ? { mode } : undefined); }
@@ -271,6 +272,42 @@ test('cleanup and an in-progress installer share one lock and preserve the stagi
     assert.equal(cli.status, 1);
     assert.match(cli.stdout, /HOST_INSTALL_BUSY/);
   } finally { resume(); await install; }
+});
+
+test('an install lock whose owner is gone, replaced by another process, or killed and not yet collected is taken over; a running owner keeps it', { skip: !hasProc && 'needs /proc' }, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-omnigent-web zombie-lock-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const root = path.join(home, '.local/share/pi-omnigent-web'), file = path.join(root, '.install-host.lock');
+  fs.mkdirSync(path.join(root, 'pi-web-releases'), { recursive: true });
+  const owner = await startUnreaped(t, process.execPath, ['-e', "console.log('up'); setInterval(() => {}, 1000);"]);
+  await owner.waitFor(/up/);
+  // A lock is taken over only when its owner is not there any more and it has not been touched for 30 s.
+  const hold = (record, ageMs = 120_000) => {
+    fs.writeFileSync(file, JSON.stringify({ token: 'earlier-installer', ...record }));
+    const touched = new Date(Date.now() - ageMs); fs.utimesSync(file, touched, touched);
+  };
+  const attempt = () => cleanupUi({ home, dryRun: true, lockTimeoutMs: 0 });
+  const identity = identityOf(owner.pid).processStart;
+
+  hold({ pid: owner.pid, identity });
+  await assert.rejects(attempt(), { code: 'HOST_INSTALL_BUSY' }, 'a running owner keeps the lock, however old it is');
+  hold({ pid: owner.pid });
+  await assert.rejects(attempt(), { code: 'HOST_INSTALL_BUSY' }, 'also when the lock recorded no start');
+  assert.ok(fs.existsSync(file));
+  hold({ pid: owner.pid, identity: 'the-start-of-another-process' });
+  await attempt();
+  assert.equal(fs.existsSync(file), false, 'a process that has the pid now but did not take the lock does not keep it');
+
+  await owner.kill9();
+  hold({ pid: owner.pid, identity });
+  await attempt();
+  assert.equal(fs.existsSync(file), false, 'an owner that was killed and is only waiting to be collected holds nothing: this answered HOST_INSTALL_BUSY');
+  hold({ pid: owner.pid });
+  await attempt();
+  assert.equal(fs.existsSync(file), false, 'also when the lock recorded no start');
+  hold({ pid: owner.pid, identity }, 1_000);
+  await assert.rejects(attempt(), { code: 'HOST_INSTALL_BUSY' }, 'a lock touched a moment ago is left alone whoever owns it');
+  assert.ok(fs.existsSync(file));
 });
 
 test('failed build and failed activation never perform retention or delete previous builds', async t => {

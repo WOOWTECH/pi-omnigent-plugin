@@ -1041,6 +1041,12 @@ class Plugin:
             return None
         except OSError:
             raise PluginError('host_process_mismatch', '無法確認既有 host 程序身分。') from None
+        if self.process_zombie(pid):
+            # Killed or finished, and only waiting for its parent to collect it: the pid and /proc entry remain but
+            # nothing runs, so no host runs under this receipt. Left to the checks below, the empty command line of
+            # a zombie reads as a process that cannot be confirmed, and no host could be started for as long as the
+            # parent leaves it uncollected (for ever in a container whose first process never collects).
+            return None
         try:
             argv = (process / "cmdline").read_bytes().decode().split("\0")
             environ = dict(entry.split("=", 1) for entry in (process / "environ").read_bytes().decode().split("\0") if "=" in entry)
@@ -1056,6 +1062,27 @@ class Plugin:
         if not valid:
             raise PluginError("host_process_mismatch", "無法確認插件管理的 host 程序；取消連結前請先檢查主機狀態。")
         return pid
+
+    @staticmethod
+    def process_state(pid: int) -> str | None:
+        """The state letter in /proc/<pid>/stat (R, S, D, T, Z zombie, X dead, ...), or None when it cannot be read.
+
+        The letter is the first field after the last ")": the command name inside the parentheses may hold spaces
+        and ")". The JavaScript side reads it the same way (processInfo in src/common.mjs).
+        """
+        try:
+            text = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return None
+        close = text.rfind(")")
+        fields = text[close + 2:].split() if close >= 0 else []
+        return fields[0] if fields and len(fields[0]) == 1 and fields[0].isalpha() else None
+
+    @classmethod
+    def process_zombie(cls, pid: int) -> bool:
+        """Killed or finished and only waiting for its parent to collect it. It keeps its pid and its /proc entry,
+        and kill(pid, 0) still answers, but it runs nothing and holds nothing. An unreadable state is not a zombie."""
+        return cls.process_state(pid) in ("Z", "X")
 
     @staticmethod
     def process_gone(pid: int) -> bool:

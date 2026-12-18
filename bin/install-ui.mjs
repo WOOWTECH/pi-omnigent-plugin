@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { retainManagedBuilds } from '../src/ui-retention.mjs';
+import { processAlive, processInfo } from '../src/common.mjs';
 
 export const PI_WEB_REPOSITORY = 'https://github.com/agegr/pi-web';
 export const PI_WEB_BASE = '6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068';
@@ -101,9 +102,8 @@ export function runCommand(command, args, { cwd, env, timeoutMs = 900000, stage 
     });
   });
 }
-function identity(pid) {
-  try { const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]; } catch { return null; }
-}
+// What tells one process from a later one that is given its pid: its start (Linux: the start time in ticks).
+function identity(pid) { return processInfo(pid)?.start ?? null; }
 async function locked(root, fn, timeoutMs) {
   const file = path.join(root, '.install-host.lock');
   const token = randomUUID(), deadline = Date.now() + timeoutMs;
@@ -119,8 +119,10 @@ async function locked(root, fn, timeoutMs) {
       try { original = fs.readFileSync(file, 'utf8'); owner = JSON.parse(original); } catch {}
       let live = false;
       if (owner && Number.isInteger(owner.pid) && owner.pid > 0) {
-        try { process.kill(owner.pid, 0); live = !owner.identity || !identity(owner.pid) || owner.identity === identity(owner.pid); }
-        catch (e) { live = e.code !== 'ESRCH'; }
+        // Not the owner any more: gone, or a zombie (killed and only waiting to be collected: it holds nothing).
+        // A process that could not be read counts as the owner, and so does one with the recorded start.
+        const now = identity(owner.pid);
+        live = processAlive(owner.pid) && (!owner.identity || !now || owner.identity === now);
       }
       const old = Date.now() - fs.statSync(file).mtimeMs > 30000;
       if (!live && old && fs.readFileSync(file, 'utf8') === original) { fs.unlinkSync(file); continue; }

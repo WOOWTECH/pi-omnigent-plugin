@@ -8,6 +8,7 @@ import {
   pendingUpgrade, readReceipt, replacementDisk, replacementShortage, settleToolIdle, toolInUse,
 } from '../src/upgrade.mjs';
 import { NEW, OLD, installEnv, toolDir } from './helpers/fake-world.mjs';
+import { hasProc, startUnreaped, stateOf, until } from './helpers/unreaped.mjs';
 
 function scratch(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-omnigent-upgrade-'));
@@ -190,6 +191,20 @@ test('without /proc it asks pgrep and ps, and an answer it cannot get counts as 
 test('the real process table of this machine is readable and shows no process from a fresh directory', async t => {
   const root = scratch(t);
   assert.deepEqual(await toolInUse(path.join(root, 'uv', 'tools', 'omnigent')), { inUse: false, known: true });
+});
+
+test('a real process that runs from the tool directory holds it in use, and stops holding it once it is killed, though it stays listed until collected', { skip: !(hasProc && fs.existsSync('/bin/bash')) && 'needs /proc and bash' }, async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent');
+  const python = path.join(tool, 'bin', 'python');
+  fs.mkdirSync(path.dirname(python), { recursive: true });
+  // bash starts sleep under the name of the tool's python, so that the process table shows it as a user of the tool.
+  const user = await startUnreaped(t, '/bin/bash', ['-c', `echo up; exec -a '${python}' sleep 100`]);
+  await user.waitFor(/up/);
+  const running = await until(async () => { const found = await toolInUse(tool); return found.inUse ? found : null; }, 'the process table to show the user of the tool');
+  assert.deepEqual(running, { inUse: true, known: true, blockers: [{ pid: user.pid, program: 'bin/python' }], blockerCount: 1 });
+  await user.kill9();
+  assert.equal(stateOf(user.pid), 'Z');
+  assert.deepEqual(await toolInUse(tool), { inUse: false, known: true }, 'a killed process that is not yet collected runs nothing from the tool');
 });
 
 // ---- the disk a replacement needs: old copy + new copy + the 1 GiB floor ---------------------------

@@ -1408,6 +1408,78 @@ class AdapterTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertTrue(adapter.Plugin.process_gone(child.pid), "a dead process that is not yet reaped is gone")
 
+    @staticmethod
+    def stat_line(pid, comm, state):
+        # /proc/<pid>/stat: pid (comm) state ppid pgrp session tty tpgid flags ... starttime is the 20th field after comm.
+        return f"{pid} ({comm}) {state} 1 {pid} {pid} 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 5555 1048576 200 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n"
+
+    def test_process_state_is_the_letter_after_the_last_parenthesis_whatever_the_command_is_called(self):
+        def fake_path(text):
+            class FakePath:
+                def __init__(self, *parts):
+                    pass
+
+                def read_text(self, *args, **kwargs):
+                    if text is None:
+                        raise FileNotFoundError("no such process")
+                    return text
+            return FakePath
+        for state in "RSDTIZX":
+            with self.subTest(state=state), patch.object(adapter, "Path", fake_path(self.stat_line(77, "node", state))):
+                self.assertEqual(adapter.Plugin.process_state(77), state)
+                self.assertEqual(adapter.Plugin.process_zombie(77), state in "ZX")
+        # The command name may hold spaces and parentheses, even something that looks like the rest of the line.
+        for comm in ("a b", "a) Z (b", "x)", "(", ") S 1 1 1 0"):
+            with self.subTest(comm=comm), patch.object(adapter, "Path", fake_path(self.stat_line(77, comm, "Z"))):
+                self.assertEqual(adapter.Plugin.process_state(77), "Z")
+                self.assertTrue(adapter.Plugin.process_zombie(77))
+        # Whatever cannot be read is not a zombie (and not a state): the callers go on to their own checks.
+        for text in (None, "", "77 (node)", "no parenthesis at all"):
+            with self.subTest(text=text), patch.object(adapter, "Path", fake_path(text)):
+                self.assertIsNone(adapter.Plugin.process_state(77))
+                self.assertFalse(adapter.Plugin.process_zombie(77))
+        self.assertIsNone(adapter.Plugin.process_state(2 ** 22 + 54321))
+        self.assertFalse(adapter.Plugin.process_zombie(2 ** 22 + 54321))
+        if Path("/proc/self/stat").exists():
+            self.assertIn(adapter.Plugin.process_state(os.getpid()), ("R", "S"))
+            self.assertFalse(adapter.Plugin.process_zombie(os.getpid()))
+
+    def wait_for_zombie(self, pid):
+        # Nothing may collect the child here: no poll(), no wait(), until the test is over.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if adapter.Plugin.process_state(pid) == "Z":
+                return
+            time.sleep(0.02)
+        self.fail(f"pid {pid} did not become a zombie")
+
+    def test_a_host_that_was_killed_and_not_yet_collected_is_not_running_and_a_new_one_starts(self):
+        # A killed host stays listed as a zombie until its parent collects it, for ever when the parent never does
+        # (a container whose first process is not an init). Its empty command line used to read as a process that
+        # could not be confirmed: HOST_PROCESS_MISMATCH from every start, stop and disconnect.
+        plugin = self.real_time_plugin(allowManagedHost=True, omnigentBin=sys.executable, timeoutSeconds=30)
+        child = self.managed_process(plugin)
+        self.assertEqual(plugin.managed_host_pid("https://server.example"), child.pid, "control: a running host is found")
+        os.kill(child.pid, signal.SIGKILL)
+        self.wait_for_zombie(child.pid)
+        self.assertIsNone(plugin.managed_host_pid("https://server.example"))
+        with patch.object(adapter.os, "kill", side_effect=AssertionError("nothing to signal")):
+            self.assertEqual(plugin.stop_host(), {"stopped": False, "reason": "not-running"})
+        with patch.object(adapter.subprocess, "Popen", return_value=types.SimpleNamespace(pid=os.getpid())) as popen:
+            self.assertEqual(plugin.ensure_host("https://server.example"), "plugin")
+        popen.assert_called_once()
+        self.assertEqual(json.loads((plugin.state_dir / "host-process.json").read_text())["pid"], os.getpid(), "the receipt names the new host")
+        self.assertEqual(adapter.Plugin.process_state(child.pid), "Z", "the dead host was never touched, and nothing collected it")
+
+    def test_only_a_dead_host_is_let_go_a_live_process_that_is_not_the_host_is_still_a_mismatch(self):
+        plugin = self.real_time_plugin(allowManagedHost=True, omnigentBin=sys.executable, timeoutSeconds=30)
+        child = self.managed_process(plugin, OMNIGENT_CONFIG_HOME=str(self.home / "other-installation"))
+        self.assertIsNone(child.poll())
+        self.assert_code("HOST_PROCESS_MISMATCH", lambda: plugin.managed_host_pid("https://server.example"))
+        plugin.state_dir.mkdir(parents=True, exist_ok=True)
+        adapter.atomic_json(plugin.state_dir / "host-process.json", {"pid": os.getpid(), "server": "https://server.example"})
+        self.assert_code("HOST_PROCESS_MISMATCH", lambda: plugin.managed_host_pid("https://server.example"))
+
     def test_dispatch_allows_stop_host_and_still_rejects_other_actions(self):
         with patch.object(adapter.Plugin, "stop_host", return_value={"stopped": False, "reason": "no-managed-host"}) as stop:
             result = adapter.dispatch({"action": "stop_host", "configHome": str(self.config_home), "workspace": str(self.home)},
