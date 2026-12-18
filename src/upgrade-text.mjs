@@ -7,10 +7,12 @@
  * Why an upgrade is pending; `damaged` and a missing reason are described by the same builder. `rollback-requested`
  * is the upgrade held back because the person went back (pi-omnigent repair --rollback); `own-conversation` is a
  * refusal to stop the plugin's host from a command that runs inside one of its conversations; `back-failed` is
- * the swap of `repair --rollback` that could not be done.
+ * the swap of `repair --rollback` that could not be done; `copy-waiting` is an explicit update that finds an earlier
+ * old copy still waiting beside the tool folder (nothing was downloaded or changed); `quit-by-hand` is a Mac whose
+ * host was started by an earlier version of the plugin, which this one cannot prove is its own and so does not stop.
  */
 export const UPGRADE_REASONS = Object.freeze(['low-disk', 'in-use', 'newer-installed', 'download-failed', 'verify-failed', 'rolled-back', 'rollback-failed', 'replacing',
-  'rollback-requested', 'own-conversation', 'back-failed']);
+  'rollback-requested', 'own-conversation', 'back-failed', 'copy-waiting', 'quit-by-hand']);
 
 const GIB = 1024 ** 3, MIB = 1024 ** 2;
 const size = bytes => bytes >= GIB ? `${(bytes / GIB).toFixed(1)} GiB` : `${Math.max(1, Math.round(bytes / MIB))} MiB`;
@@ -22,10 +24,11 @@ const LIMIT = 480;
 
 /**
  * The command that finishes what is pending: `repair` finishes a swap that was interrupted (whichever way it was
- * going); `back: true` marks a refusal of the rollback itself, which is run again; otherwise the update.
+ * going) or that an explicit update found waiting; `back: true` marks a refusal of the rollback itself, which is run
+ * again; otherwise the update.
  */
 export function upgradeCommand(upgrade) {
-  if (['rollback-failed', 'replacing'].includes(upgrade?.reason)) return REPAIR;
+  if (['rollback-failed', 'replacing', 'copy-waiting'].includes(upgrade?.reason)) return REPAIR;
   return upgrade?.back === true ? ROLLBACK : UPDATE;
 }
 
@@ -84,6 +87,16 @@ const TEXT = {
     en: c => `Omnigent ${c.from} is still installed and working, and nothing was stopped or changed. This command was started inside a conversation that runs on the plugin's own host, and replacing Omnigent stops that host, which would end the command half way. Run ${c.command} in an ordinary terminal window instead.`,
     'zh-TW': c => `Omnigent ${c.from} 仍在運作中，沒有停止或更動任何東西。這個指令是在外掛自己主機上的對話裡執行的，而更換 Omnigent 必須先停止該主機，指令會因此在途中被中斷。請改在一般的終端機視窗執行 ${c.command}。`,
     'zh-CN': c => `Omnigent ${c.from} 仍在运行，没有停止或改动任何东西。这个命令是在插件自己主机上的对话里执行的，而更换 Omnigent 必须先停止该主机，命令会因此在途中被中断。请改在普通的终端窗口执行 ${c.command}。`,
+  },
+  'copy-waiting': {
+    en: c => `Omnigent ${c.from} is still installed and working. ${c.to} was not installed because an earlier replacement was not finished: its old copy still waits beside the tool folder. Run ${c.command}, which finishes or undoes it, then run ${UPDATE} again.`,
+    'zh-TW': c => `Omnigent ${c.from} 仍在運作中。尚未換成 ${c.to}，因為先前的更換尚未完成：舊版仍放在工具資料夾旁。請先執行 ${c.command}（會完成或還原先前的更換），再執行 ${UPDATE}。`,
+    'zh-CN': c => `Omnigent ${c.from} 仍在运行。尚未换成 ${c.to}，因为之前的更换尚未完成：旧版仍放在工具目录旁。请先执行 ${c.command}（会完成或还原之前的更换），再执行 ${UPDATE}。`,
+  },
+  'quit-by-hand': {
+    en: c => `Omnigent ${c.from} is still installed and working, and nothing was stopped or changed. The plugin's host on this Mac was started by an earlier version of the plugin, which this version cannot safely recognize as its own. Quit it by hand once (the "omnigent host" process, for example in Activity Monitor), then run ${c.command} again.`,
+    'zh-TW': c => `Omnigent ${c.from} 仍在運作中，沒有停止或更動任何東西。這台 Mac 上的外掛主機是舊版外掛啟動的，這個版本無法安全認出它是自己的。請先手動結束它一次（名為 omnigent host 的程式，例如在「活動監視器」中），再重新執行 ${c.command}。`,
+    'zh-CN': c => `Omnigent ${c.from} 仍在运行，没有停止或改动任何东西。这台 Mac 上的插件主机是旧版插件启动的，这个版本无法安全识别它是自己的。请先手动结束它一次（名为 omnigent host 的进程，例如在“活动监视器”中），再重新执行 ${c.command}。`,
   },
   'back-failed': {
     en: c => `Omnigent ${c.from} is still installed and working. ${c.to} could not be put back${c.detail}. Run ${c.command} to try again; if it keeps failing, report it.`,
@@ -167,7 +180,7 @@ function compose(language, upgrade, { detailMax, blockersShown, programMax }) {
     list: blockerList(language, upgrade, blockersShown, programMax), free: size(upgrade.free), needed: size(upgrade.needed),
     what: words.damage[upgrade.damage] ?? upgrade.damage ?? '' };
   const key = kind(upgrade);
-  const note = upgrade.damage && !['damaged', 'generic'].includes(key) && key !== 'replacing' && key !== 'rollback-failed' ? DAMAGE_NOTE[language](context.what) : '';
+  const note = upgrade.damage && !['damaged', 'generic', 'replacing', 'rollback-failed', 'copy-waiting', 'quit-by-hand'].includes(key) ? DAMAGE_NOTE[language](context.what) : '';
   const terminal = [UPDATE, ROLLBACK].includes(context.command) && key !== 'own-conversation' ? TERMINAL_NOTE[language] : '';
   // The notes go after the instruction: a short last sentence each.
   return TEXT[key][language](context) + terminal + note;

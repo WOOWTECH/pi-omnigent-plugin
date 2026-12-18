@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  ENV_ESTIMATE_BYTES, SETTLE_MS, UPGRADE_MIN_FREE_BYTES, freeBytes, inspectToolDir, isManaged, lowDisk, managedDamage, managedToolDir, omnigentDrift,
-  pendingUpgrade, readReceipt, replacementDisk, replacementShortage, settleToolIdle, survivesHostStop, toolInUse,
+  ENV_ESTIMATE_BYTES, SETTLE_MS, UPGRADE_MIN_FREE_BYTES, copyVersion, freeBytes, inspectToolDir, isManaged, lowDisk, managedDamage, managedToolDir, omnigentDrift,
+  pendingUpgrade, readReceipt, replacementDisk, replacementShortage, sameRelease, settleToolIdle, survivesHostStop, toolInUse,
 } from '../src/upgrade.mjs';
 import { runCommand } from '../src/installer.mjs';
 import { NEW, OLD, installEnv, toolDir } from './helpers/fake-world.mjs';
@@ -191,7 +191,8 @@ test('without /proc the process list comes from ps, and a command counts when it
     [301, `${python} -m omnigent.native.claude_runner --workspace=/Users/someone/work`],
     [302, `${tool}/bin/omnigent sessions list`],
     [303, `${python} -I -B /Users/First Last/Library/pi-agent/src/omnigent.py`],   // the plugin's helper, from a path with a space
-    [304, `/usr/bin/python3 ${tool}/bin/omnigent host`],                        // argv[0] is not under the tool: not a user of it
+    [304, `/usr/bin/python3 ${tool}/bin/omnigent host`],                        // argv[0] is not under the tool, but this Python runs the tool's own script: a user of it (a framework build on macOS shows itself so)
+    [308, `/usr/bin/python3 /somewhere/else.py ${tool}/bin/omnigent host`],     // the tool's path only as a later argument: not the program
     [305, `${tool}2/bin/python x`],                                              // a sibling that starts with the same text
     [306, `/usr/bin/grep -r ${tool}/bin/python .`],                              // names the tool, does not run from it
     [307, `${path.join(state, 'uv', 'tools', 'omnigent-other')}/bin/python`],
@@ -199,12 +200,13 @@ test('without /proc the process list comes from ps, and a command counts when it
   ];
   const result = await toolInUse(tool, { procRoot: none, run: psListing(table, asked) });
   assert.deepEqual(result, { inUse: true, known: true, blockers: [
-    { pid: 300, program: 'bin/python', host: true }, { pid: 301, program: 'bin/python' }, { pid: 302, program: 'bin/omnigent' }], blockerCount: 3 });
+    { pid: 300, program: 'bin/python', host: true }, { pid: 301, program: 'bin/python' }, { pid: 302, program: 'bin/omnigent' },
+    { pid: 304, program: 'bin/omnigent', host: true }], blockerCount: 4 });
   assert.ok(!JSON.stringify(result).includes('hunter2') && !JSON.stringify(result).includes('someone'), 'the command line never leaves the scan');
   assert.equal(asked.length, 1, 'one listing, not one question per process');
   assert.ok(asked[0].options.maxOutputChars >= 1024 ** 2, 'the whole table is asked for, not the 64 KiB a command is normally kept to');
 
-  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: psListing(table.filter(([pid]) => pid >= 303 && pid !== process.pid)) }), { inUse: false, known: true });
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: psListing(table.filter(([pid]) => pid >= 305 && pid !== process.pid)) }), { inUse: false, known: true });
   assert.deepEqual(await toolInUse(path.join(root, 'nothing-installed'), { procRoot: none, run: psListing(table) }), { inUse: false, known: true });
 });
 
@@ -216,6 +218,109 @@ test('without /proc a process started through the real path of a linked state di
   const table = [[1, '/sbin/launchd'], [40, `${realTool}/bin/python -I -B ${viaLink}/bin/omnigent host`], [41, `${viaLink}/bin/python -c pass`]];
   assert.deepEqual(await toolInUse(viaLink, { procRoot: path.join(root, 'no-proc'), run: psListing(table) }), { inUse: true, known: true, blockers: [
     { pid: 40, program: 'bin/python', host: true }, { pid: 41, program: 'bin/python' }], blockerCount: 2 });
+});
+
+// The interpreters a Mac runs the plugin's host with are not the tool's own Python: a framework build (python.org, Homebrew, the
+// Xcode tools) starts again as Python.app/Contents/MacOS/Python, so the first word of the ps line is outside the tool directory
+// and the script that is run is the second. None of these lines was read on a real Mac: they are the spellings the Python
+// documentation and the kit's own host start produce (`<python> -I -B <console script> host ...`).
+const FRAMEWORK = '/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python';
+const HOMEBREW = '/opt/homebrew/Cellar/python@3.12/3.12.7_1/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python';
+const XCODE = '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python';
+
+test('without /proc a Python that is not the tool\'s own counts when the script it runs is under the tool directory: framework, Homebrew and uv-managed interpreters', async t => {
+  const root = scratch(t), none = path.join(root, 'no-proc'), state = path.join(root, 'state');
+  const tool = path.join(state, 'uv', 'tools', 'omnigent'), launcher = path.join(tool, 'bin', 'omnigent');
+  const managed = path.join(state, 'python', 'cpython-3.12.7-macos-aarch64-none', 'bin', 'python3.12');
+  const table = [
+    [1, '/sbin/launchd'],
+    // how the plugin starts its host: the console script, with the interpreter's options in front of it
+    [400, `${FRAMEWORK} -I -B ${launcher} host --server http://127.0.0.1:1 --non-interactive --no-open`],
+    [401, `${HOMEBREW} -I -B ${launcher} host --no-open --token=hunter2`],
+    [402, `${XCODE} ${launcher} sessions list`],
+    [403, `${managed} -I -B ${launcher} host`],
+    [404, `/usr/local/bin/python3.12 -W ignore -X dev -Wd ${launcher} host`],  // options that take the next word as their value
+    [405, `${FRAMEWORK} -u -- ${launcher} host`],                              // the end of the options
+    [406, `/opt/homebrew/bin/python3 ${path.join(tool, 'lib', 'python3.12', 'site-packages', 'omnigent', 'runner.py')} --workspace=/Users/someone/work`],
+  ];
+  const result = await toolInUse(tool, { procRoot: none, run: psListing(table) });
+  assert.deepEqual(result, { inUse: true, known: true, blockers: [
+    { pid: 400, program: 'bin/omnigent', host: true }, { pid: 401, program: 'bin/omnigent', host: true }, { pid: 402, program: 'bin/omnigent' },
+    { pid: 403, program: 'bin/omnigent', host: true }, { pid: 404, program: 'bin/omnigent', host: true }, { pid: 405, program: 'bin/omnigent', host: true },
+    { pid: 406, program: 'lib/python3.12/site-packages/omnigent/runner.py' }], blockerCount: 7 });
+  assert.ok(!JSON.stringify(result).includes('hunter2') && !JSON.stringify(result).includes('someone'), 'the command line never leaves the scan');
+  // The tool's own interpreter keeps being told by argv[0], as before: the program is the interpreter, not the script.
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: psListing([[1, '/sbin/launchd'], [500, `${path.join(tool, 'bin', 'python')} -I -B ${launcher} host`]]) }),
+    { inUse: true, known: true, blockers: [{ pid: 500, program: 'bin/python', host: true }], blockerCount: 1 });
+});
+
+test('without /proc a tool path that is only an argument, or a line that is not a Python running a script of the tool, does not count', async t => {
+  const root = scratch(t), none = path.join(root, 'no-proc'), state = path.join(root, 'state');
+  const tool = path.join(state, 'uv', 'tools', 'omnigent'), launcher = path.join(tool, 'bin', 'omnigent');
+  const table = [
+    [1, '/sbin/launchd'],
+    [600, `${FRAMEWORK} /elsewhere/script.py ${launcher} host`],              // the script is another one: the tool's path is an argument
+    [601, `${FRAMEWORK} -m pip install -r ${tool}/requirements.txt`],         // a module, not a script
+    [602, `${FRAMEWORK} -c print(1) ${launcher}`],                            // a command
+    [603, `${FRAMEWORK} -Ic print(1) ${launcher}`],                           // a command behind a group of flags
+    [604, `${FRAMEWORK} - ${launcher}`],                                      // standard input
+    [605, `${FRAMEWORK} -W ${launcher}`],                                     // the value of -W, nothing after it
+    [606, `${FRAMEWORK}`],                                                    // no program at all
+    [607, `${FRAMEWORK} bin/omnigent host`],                                  // a relative path cannot be placed
+    [608, `${FRAMEWORK} ${tool}2/bin/omnigent host`],                         // a sibling that starts with the same text
+    [609, `${FRAMEWORK} -I -B /pkg/pi-omnigent-plugin/src/omnigent.py`],      // the plugin's own helper, run by a Python outside the tool
+    [610, `/usr/bin/vim ${launcher}`],
+    [611, `/usr/bin/grep -r ${tool}/bin/python .`],
+    [612, `/usr/bin/pythonista ${launcher} host`],                            // not a Python interpreter's name
+    [613, `/Applications/Python Tools/Python ${launcher} host`],              // a path with spaces outside the state directory: cannot be told, and says nothing about the tool
+  ];
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: psListing(table) }), { inUse: false, known: true });
+});
+
+test('without /proc a Python that runs the launcher through a link of the state directory counts, and a link that leads elsewhere does not', async t => {
+  const root = scratch(t), none = path.join(root, 'no-proc'), state = path.join(root, 'state');
+  const tool = path.join(state, 'uv', 'tools', 'omnigent');
+  fs.mkdirSync(path.join(tool, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(state, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(tool, 'bin', 'omnigent'), '#!/bin/sh\n');
+  fs.symlinkSync(path.join(tool, 'bin', 'omnigent'), path.join(state, 'bin', 'omnigent'));
+  fs.symlinkSync('/usr/bin/true', path.join(state, 'bin', 'elsewhere'));
+  // `omnigent chat` typed in a terminal: the shell passes the path the launcher was found at, and the shebang names the interpreter
+  const table = [[1, '/sbin/launchd'], [700, `${FRAMEWORK} ${state}/bin/omnigent chat`], [701, `${FRAMEWORK} ${state}/bin/elsewhere chat`], [702, `${FRAMEWORK} ${state}/bin/missing chat`]];
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: psListing(table) }), { inUse: true, known: true, blockers: [{ pid: 700, program: 'bin/omnigent' }], blockerCount: 1 });
+});
+
+test('without /proc a state directory with a space in it does not hide a Python that lives in it, or the launcher links', async t => {
+  const root = scratch(t), none = path.join(root, 'no-proc'), state = path.join(root, 'Mary Ann', 'state');
+  const tool = path.join(state, 'uv', 'tools', 'omnigent'), launcher = path.join(tool, 'bin', 'omnigent');
+  const managed = path.join(state, 'python', 'cpython-3.12.7-macos-aarch64-none', 'bin', 'python3.12');
+  fs.mkdirSync(path.join(tool, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(state, 'bin'), { recursive: true });
+  fs.writeFileSync(launcher, '#!/bin/sh\n');
+  fs.symlinkSync(launcher, path.join(state, 'bin', 'omnigent'));
+  const table = [[1, '/sbin/launchd'], [800, `${managed} -I -B ${launcher} host --no-open`], [801, `${FRAMEWORK} ${state}/bin/omnigent chat`], [802, `${FRAMEWORK} -I -B ${state}/bin/other chat`]];
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: psListing(table) }), { inUse: true, known: true, blockers: [
+    { pid: 800, program: 'bin/omnigent', host: true }, { pid: 801, program: 'bin/omnigent' }], blockerCount: 2 });
+});
+
+test('the /proc scan is as it was: it reads the first word of the command line only, so a Python outside the tool that runs its script is not counted there', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent');
+  const procRoot = fakeProc(root, { 1: ['/sbin/init'], 100: [FRAMEWORK, '-I', '-B', path.join(tool, 'bin', 'omnigent'), 'host'] });
+  assert.deepEqual(await toolInUse(tool, { procRoot }), { inUse: false, known: true });
+});
+
+test('stopping a host that a framework Python runs ends its runners; a person\'s own command, run by the same kind of Python, stays', async t => {
+  const root = scratch(t), tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), launcher = path.join(tool, 'bin', 'omnigent'), python = path.join(tool, 'bin', 'python');
+  const commands = [[1, '/sbin/launchd'], [100, `${FRAMEWORK} -I -B ${launcher} host --no-open`], [101, `${python} -m omnigent.runner._entry`],
+    [200, `${FRAMEWORK} ${launcher} sessions list`]];
+  const run = async (command, args, options) => {
+    if (args.join(' ') === PS.join(' ')) return psListing(commands)(command, args, options);
+    return { code: 0, stdout: '  100     1\n  101   100\n  200    77\n' };
+  };
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: path.join(root, 'no-proc'), run, hostPids: [100] }),
+    { inUse: true, known: true, blockers: [{ pid: 200, program: 'bin/omnigent' }], blockerCount: 1 });
+  assert.deepEqual(await survivesHostStop(tool, { procRoot: path.join(root, 'no-proc'), run: async (command, args, options) => args.join(' ') === PS.join(' ')
+    ? psListing(commands.slice(0, 3))(command, args, options) : run(command, args, options), hostPids: [100] }), { inUse: false, known: true });
 });
 
 test('without /proc a process list that cannot be trusted counts as in use', async t => {
@@ -272,6 +377,46 @@ test('with the real ps a process that runs from a tool directory with spaces is 
   user.kill('SIGKILL');
   await new Promise(resolve => user.once('exit', resolve));
   assert.deepEqual(await toolInUse(tool, { procRoot: none, run: runCommand }), { inUse: false, known: true }, 'a process that ended is not in the list');
+});
+
+test('with the real ps a framework-style Python that runs the launcher of the tool holds it in use, and one that runs something else does not', { skip: !hasBash && 'needs bash and ps' }, async t => {
+  const root = scratch(t), none = path.join(root, 'no-proc');
+  const tool = path.join(root, 'A State', 'uv', 'tools', 'omnigent'), launcher = path.join(tool, 'bin', 'omnigent');
+  const framework = path.join(root, 'Library', 'Frameworks', 'Python.framework', 'Versions', '3.12', 'Resources', 'Python.app', 'Contents', 'MacOS', 'Python');
+  const started = [];
+  t.after(() => { for (const child of started) { try { process.kill(child.pid, 'SIGKILL'); } catch { /* gone */ } } });
+  const real = () => runCommand('ps', PS, { maxOutputChars: 16 * 1024 ** 2 });
+  // what ps shows for a framework build on a Mac: the interpreter outside the tool first, then its options, then the console script of the tool
+  const line = `${framework} -I -B ${launcher} host --no-open`;
+  const host = spawn('/bin/bash', ['-c', `echo up; exec -a '${line}' sleep 100`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  started.push(host);
+  // and one that is only about the tool: another script, the tool's path as an argument
+  const other = spawn('/bin/bash', ['-c', `echo up; exec -a '${framework} /elsewhere/script.py ${launcher} host' sleep 100`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  started.push(other);
+  await until(async () => { const table = (await real()).stdout; return table.includes(`${line} 100`) && table.includes('/elsewhere/script.py'); }, 'both lines to be listed');
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: runCommand }), { inUse: true, known: true, blockers: [{ pid: host.pid, program: 'bin/omnigent', host: true }], blockerCount: 1 });
+  host.kill('SIGKILL');
+  await new Promise(resolve => host.once('exit', resolve));
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: runCommand }), { inUse: false, known: true }, 'the one that is about the tool only is no user of it, and the one that ended is gone');
+});
+
+test('with the real ps a real process of a Python-named program that runs the tool\'s script holds it in use', { skip: !hasBash && 'needs bash and ps' }, async t => {
+  const root = scratch(t), none = path.join(root, 'no-proc');
+  const tool = path.join(root, 'state', 'uv', 'tools', 'omnigent'), launcher = path.join(tool, 'bin', 'omnigent');
+  const interpreter = path.join(root, 'Python.app', 'Contents', 'MacOS', 'Python');
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  fs.mkdirSync(path.dirname(interpreter), { recursive: true });
+  // Node stands in for the interpreter: a program that is not in the tool folder and is called Python, given the tool's launcher as the script it runs.
+  fs.symlinkSync(process.execPath, interpreter);
+  fs.writeFileSync(launcher, 'process.stdout.write("up\\n"); setTimeout(() => {}, 100000);\n');
+  const child = spawn(interpreter, [launcher, 'host', '--no-open'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => { try { process.kill(child.pid, 'SIGKILL'); } catch { /* gone */ } });
+  await new Promise(resolve => child.stdout.once('data', resolve));
+  const found = await until(async () => { const answer = await toolInUse(tool, { procRoot: none, run: runCommand }); return answer.inUse ? answer : null; }, 'the process table to show the user of the tool');
+  assert.deepEqual(found, { inUse: true, known: true, blockers: [{ pid: child.pid, program: 'bin/omnigent', host: true }], blockerCount: 1 });
+  child.kill('SIGKILL');
+  await new Promise(resolve => child.once('exit', resolve));
+  assert.deepEqual(await toolInUse(tool, { procRoot: none, run: runCommand }), { inUse: false, known: true });
 });
 
 test('the real process table of this machine is readable and shows no process from a fresh directory', async t => {

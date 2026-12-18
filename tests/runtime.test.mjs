@@ -6,9 +6,10 @@ import path from 'node:path';
 import { initialize, verify, status, prepare, disconnect, catalog } from '../src/runtime.mjs';
 import { normalizeServer, saveJSON, locked } from '../src/common.mjs';
 import * as runtime from '../src/runtime.mjs';
-import { keepAside, keptReplacement, readAttempt, replacementInProgress, setAside, writeAttempt } from '../src/replace.mjs';
-import { NEW, OLD, discoverFrom, guardFrom, installEnv, markerOf, previousOf, standInUv, toolDir, worldOptions, working } from './helpers/fake-world.mjs';
+import { keepAside, keptReplacement, readAttempt, replacementInProgress, restorePrevious, setAside, writeAttempt } from '../src/replace.mjs';
+import { NEW, OLD, asideOf, discardOf, discoverFrom, guardFrom, installEnv, launcher, markerOf, previousOf, standInUv, toolDir, worldOptions, working } from './helpers/fake-world.mjs';
 import { installDependencies } from '../src/installer.mjs';
+import { crashPoint } from './helpers/crash-fs.mjs';
 
 function fixture(t, failed) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-omnigent-test-'));
@@ -1240,4 +1241,250 @@ test('rollback takes the lock every operation takes', async t => {
   assert.equal(during.error.code, 'OPERATION_BUSY');
   assert.deepEqual(ctx.calls, []);
   assert.equal(keptReplacement(ctx.state)?.from, OLD);
+});
+
+// ---- the request to go back is recorded before the copies move ----
+
+const previousRecord = state => JSON.parse(fs.readFileSync(path.join(state, 'replace', 'previous.json'), 'utf8'));
+const EARLIER = Date.parse('2026-12-17T08:00:00Z');
+
+test('rollback records the request before the first copy moves, and the record is the one the next start holds against', async t => {
+  const ctx = await rollbackWorld(t);
+  let seen = null;
+  const restore = async stateDir => {
+    seen = { attempt: readAttempt(stateDir), kept: fs.existsSync(previousOf(stateDir)), live: markerOf(toolDir(stateDir)), aside: replacementInProgress(stateDir) };
+    return restorePrevious(stateDir);
+  };
+  const result = await runtime.rollback(ctx.rollbackOptions({ restore }));
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual([seen.attempt.state, seen.attempt.from, seen.attempt.to, seen.attempt.reason], ['pending', OLD, NEW, 'rollback-requested'], 'on disk when the swap starts');
+  assert.deepEqual([seen.kept, seen.live, seen.aside], [true, NEW, false], 'and nothing had moved yet');
+  assert.equal(readAttempt(ctx.state).reason, 'rollback-requested', 'and it is the record that stays');
+});
+
+test('a rollback that is refused or fails before anything moved takes its request back, and puts the record there was back as it was', async t => {
+  const at = () => EARLIER;
+  const earlier = { state: 'pending', from: OLD, to: NEW, reason: 'verify-failed', detail: 'it reports 0.99.0' };
+  const startedFrom = async () => {
+    const ctx = await rollbackWorld(t);
+    writeAttempt(ctx.state, earlier, at);
+    return ctx;
+  };
+  const unchanged = (ctx, why) => {
+    const record = readAttempt(ctx.state);
+    assert.deepEqual([record?.reason, record?.detail, record?.at], ['verify-failed', 'it reports 0.99.0', EARLIER], `${why}: the record that was there is the record that is there`);
+    assert.equal(markerOf(toolDir(ctx.state)), NEW, why);
+    assert.equal(keptReplacement(ctx.state)?.from, OLD, why);
+    assert.equal(replacementInProgress(ctx.state), false, why);
+  };
+  // 1. the swap says no, having moved nothing
+  let ctx = await startedFrom();
+  ctx.answers.resume = { ok: true, data: { server: 'https://omni.test', host: hostOf('plugin') } };
+  let result = await runtime.rollback(ctx.rollbackOptions({ restore: async () => ({ ok: false, detail: 'the earlier copy could not be moved back (EACCES); nothing was changed' }) }));
+  assert.equal(result.ok, false);
+  unchanged(ctx, 'refused swap');
+  // 2. the swap throws something nobody expected: it goes on, the host that was stopped is started again, and the request is taken back
+  ctx = await startedFrom();
+  ctx.answers.resume = { ok: true, data: { server: 'https://omni.test', host: hostOf('plugin') } };
+  await assert.rejects(runtime.rollback(ctx.rollbackOptions({ restore: async () => { throw new Error('boom'); } })), /boom/);
+  unchanged(ctx, 'thrown swap');
+  assert.deepEqual(ctx.calls, ['adapter:stop_host', 'adapter:resume:host-1:true'], 'the host is not left stopped');
+  // 3. something still runs from the copy once the host is stopped: refused before the request was written
+  ctx = await startedFrom();
+  ctx.idle = async () => ({ inUse: true, known: true, blockers: [survivor(77, 'bin/python')], blockerCount: 1 });
+  result = await runtime.rollback(ctx.rollbackOptions());
+  assert.equal(result.ok, false);
+  unchanged(ctx, 'copy in use');
+  // 4. the request itself cannot be recorded: nothing moves, and the answer says so
+  ctx = await rollbackWorld(t);
+  fs.mkdirSync(path.join(ctx.state, 'replace', 'attempt.json'), { recursive: true });
+  ctx.answers.resume = { ok: true, data: { server: 'https://omni.test', host: hostOf('plugin') } };
+  let swapped = false;
+  result = await runtime.rollback(ctx.rollbackOptions({ restore: async stateDir => { swapped = true; return restorePrevious(stateDir); } }));
+  assert.equal(result.ok, false);
+  assert.equal(swapped, false, 'no copy moves when the request could not be recorded');
+  assert.match(result.issue.details[0], /0\.16\.0 could not be put back \(the request could not be recorded; nothing was changed\)\. Run pi-omnigent repair --rollback to try again/);
+  assert.equal(result.hostRestarted, true);
+  assert.equal(markerOf(toolDir(ctx.state)), NEW);
+  assert.equal(keptReplacement(ctx.state)?.from, OLD);
+});
+
+test('a swap that was started and not finished keeps the request: the next start puts the old copy back or keeps the live one, and holds either way', async t => {
+  const ctx = await rollbackWorld(t);
+  ctx.answers.resume = { ok: true, data: { server: 'https://omni.test', host: hostOf('plugin') } };
+  // the swap moved the kept copy beside the tool folder and could not go on
+  const result = await runtime.rollback(ctx.rollbackOptions({ restore: async stateDir => {
+    fs.renameSync(previousOf(stateDir), asideOf(stateDir));
+    return { ok: false, detail: 'the old copy could not be put back (EACCES)' };
+  } }));
+  assert.equal(result.ok, false);
+  assert.equal(replacementInProgress(ctx.state), true);
+  assert.deepEqual([readAttempt(ctx.state).reason, readAttempt(ctx.state).from, readAttempt(ctx.state).to], ['rollback-requested', OLD, NEW], 'the request stays while the swap waits');
+});
+
+test('rollback with an old copy that still waits beside the tool folder says a replacement is unfinished, not that there is nothing to go back to', async t => {
+  const ctx = await signedIn(t);
+  const state = ctx.loc.stateDir;
+  // an accepted replacement whose old copy could not be kept: the new copy is live, the old one waits, nothing is kept yet
+  installEnv(state, OLD);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  assert.equal(keptReplacement(state), null);
+  const result = await runtime.rollback(ctx.options({ discover: discoverFrom(state), guard: guardFrom(state), settle: async () => ({ inUse: false, known: true }) }));
+  assert.equal(result.ok, false);
+  assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+  assert.match(result.issue.details[0], /^Omnigent is being replaced \(0\.16\.0 to 0\.23\.0\)/);
+  assert.match(result.issue.details[0], /run pi-omnigent repair, which puts the old copy back or finishes the check\.$/);
+  assert.deepEqual(ctx.calls, [], 'nothing was asked of the adapter, nothing stopped');
+  assert.equal(readAttempt(state), null);
+  // the page says the same, from what is on disk
+  const view = await status(ctx.options({ discover: discoverFrom(state) }));
+  assert.deepEqual([view.upgrade.reason, view.upgrade.from, view.upgrade.to, view.upgrade.command], ['replacing', OLD, NEW, 'pi-omnigent repair']);
+  assert.equal('previousOmnigent' in view, false, 'there is no way back yet');
+  // and the next start (or repair) is what keeps the old copy: then there is something to go back to
+  const next = await installDependencies(worldOptions(state, standInUv(state)));
+  assert.ok(next.steps.some(step => step.action === 'recovery' && step.status === 'committed'));
+  assert.equal(keptReplacement(state)?.from, OLD);
+  const again = await runtime.rollback(ctx.options({ discover: discoverFrom(state), guard: guardFrom(state), settle: async () => ({ inUse: false, known: true }) }));
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepEqual(working(state), { resolves: true, version: OLD });
+});
+
+test('status names the direction of a swap that waits: a way back that was interrupted says it was going from the new release to the old one', async t => {
+  const ctx = managedFixture(t, NEW);
+  const state = await keptWorld(ctx);
+  ctx.found.omnigent = { ...ctx.found.omnigent, version: NEW };
+  // what restorePrevious leaves when it is stopped after moving the kept copy beside the tool folder
+  fs.writeFileSync(path.join(state, 'replace', 'journal.json'), JSON.stringify({ schema: 1, phase: 'installing', from: NEW, to: OLD, rollback: true, links: [] }));
+  fs.renameSync(previousOf(state), asideOf(state));
+  const view = await status(ctx.options());
+  assert.equal(view.upgrade.reason, 'replacing');
+  assert.deepEqual([view.upgrade.from, view.upgrade.to], [NEW, OLD]);
+  assert.match(view.upgrade.hints.en, /Omnigent is being replaced \(0\.23\.0 to 0\.16\.0\)/);
+  assert.equal(view.upgrade.command, 'pi-omnigent repair');
+  // a replacement that was going forward still says what it was
+  const forward = managedFixture(t, OLD);
+  installEnv(forward.loc.stateDir, OLD);
+  setAside(forward.loc.stateDir, { from: OLD, to: NEW });
+  const ahead = await status(forward.options());
+  assert.deepEqual([ahead.upgrade.from, ahead.upgrade.to], [OLD, NEW]);
+  assert.match(ahead.upgrade.hints.en, /Omnigent is being replaced \(0\.16\.0 to 0\.23\.0\)/);
+});
+
+// ---- a host that an earlier version of the plugin started, on a Mac ----
+
+test('on a Mac a host that an earlier version started is not stopped by repair --update: the person is told to quit it by hand once, in all three languages', async t => {
+  for (const [platform, mismatch] of [['darwin', true], ['linux', false]]) {
+    const ctx = managedFixture(t);
+    ctx.stop = { ok: false, error: { code: 'HOST_PROCESS_MISMATCH', message: 'x' } };
+    const result = await runtime.repair(ctx.options({ update: true, platform }));
+    assert.equal(result.ok, false, platform);
+    assert.deepEqual(ctx.events, ['adapter:stop_host'], `${platform}: nothing was installed, nothing started`);
+    if (!mismatch) {
+      // elsewhere the answer is the one the adapter gave, with the generic text
+      assert.equal(result.issue.code, 'HOST_PROCESS_MISMATCH');
+      assert.ok(!/by hand|手動結束/.test(JSON.stringify(result.issue)), 'the Mac instruction is for a Mac');
+      continue;
+    }
+    assert.equal(result.phase, 'error');
+    assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+    assert.match(result.issue.details[0], /^Omnigent 0\.16\.0 is still installed and working, and nothing was stopped or changed\. The plugin's host on this Mac was started by an earlier version of the plugin/);
+    assert.match(result.issue.details[0], /Quit it by hand once \(the "omnigent host" process, for example in Activity Monitor\), then run pi-omnigent repair --update again\. Run it in an ordinary terminal/);
+    assert.match(result.issue.message, /這台 Mac 上的外掛主機是舊版外掛啟動的/, 'the message is the Traditional Chinese text');
+    assert.match(result.issue.message, /請先手動結束它一次（名為 omnigent host 的程式，例如在「活動監視器」中），再重新執行 pi-omnigent repair --update。/);
+    assert.ok(!/container|容器/.test(JSON.stringify(result.issue)), 'nothing about a container');
+  }
+});
+
+test('on a Mac rollback says the same, with its own command, and changes nothing', async t => {
+  for (const platform of ['darwin', 'linux']) {
+    const ctx = await rollbackWorld(t);
+    ctx.answers.stop_host = { ok: false, error: { code: 'HOST_PROCESS_MISMATCH', message: 'x' } };
+    const result = await runtime.rollback(ctx.rollbackOptions({ platform }));
+    assert.equal(result.ok, false, platform);
+    assert.deepEqual(ctx.calls, ['adapter:stop_host'], platform);
+    assert.equal(markerOf(toolDir(ctx.state)), NEW, platform);
+    assert.equal(keptReplacement(ctx.state)?.from, OLD, platform);
+    assert.equal(readAttempt(ctx.state), null, `${platform}: no request was recorded: nothing moved`);
+    if (platform === 'linux') { assert.equal(result.issue.code, 'HOST_PROCESS_MISMATCH'); continue; }
+    assert.equal(result.issue.code, 'OMNIGENT_UPGRADE_PENDING');
+    assert.match(result.issue.details[0], new RegExp(`^Omnigent ${NEW} is still installed and working, and nothing was stopped or changed\\. The plugin's host on this Mac was started by an earlier version of the plugin`));
+    assert.match(result.issue.details[0], /Quit it by hand once \(the "omnigent host" process, for example in Activity Monitor\), then run pi-omnigent repair --rollback again\. Run it in an ordinary terminal/);
+    assert.match(result.issue.hints['zh-TW'], /請先手動結束它一次（名為 omnigent host 的程式，例如在「活動監視器」中），再重新執行 pi-omnigent repair --rollback。/);
+    assert.match(result.issue.hints['zh-CN'], /请先手动结束它一次（名为 omnigent host 的进程，例如在“活动监视器”中），再重新执行 pi-omnigent repair --rollback。/);
+    assert.match(result.issue.hints.en, /Quit it by hand once/);
+  }
+});
+
+// ---- the way back, stopped at every change it makes ----
+
+// What a start of the plugin makes of what was left: the installation step, with a uv that must not be needed.
+async function startAfterwards(state) {
+  const uv = standInUv(state);
+  const result = await installDependencies(worldOptions(state, uv));
+  return { result, uv };
+}
+const treeOf = state => fs.readdirSync(path.join(state, 'uv', 'tools')).filter(name => name.startsWith('omnigent')).sort();
+
+test('rollback stopped at every change it makes: the next start ends with no change or with the requested rollback, never with an undone one', async t => {
+  const KEPT_ISO = new Date(KEPT_AT).toISOString();
+  const run = async at => {
+    const ctx = await rollbackWorld(t);
+    ctx.answers.resume = { ok: true, data: { server: 'https://omni.test', host: hostOf('plugin') } };
+    const crash = crashPoint({ root: ctx.loc.root, at });
+    let outcome;
+    crash.arm();
+    try { outcome = await runtime.rollback(ctx.rollbackOptions()); } catch (error) { outcome = { thrown: error }; } finally { crash.restore(); }
+    return { ctx, crash, outcome };
+  };
+  // how many changes there are: one clean run, counted
+  const clean = await run(Infinity);
+  assert.equal(clean.outcome.ok, true, JSON.stringify(clean.outcome));
+  const total = clean.crash.count;
+  assert.ok(total >= 25, `the sweep covers ${total} changes`);
+  const steps = clean.crash.trace.map(([, call, target]) => `${call} ${target}`);
+  for (const wanted of [/replace\/attempt\.json/, /renameSync .*omnigent\.previous/, /renameSync .*omnigent\.aside/, /renameSync state\/uv\/tools\/omnigent$/, /replace\/journal\.json/]) {
+    assert.ok(steps.some(step => wanted.test(step)), `the sweep includes ${wanted}: ${steps.join(' | ')}`);
+  }
+  const outcomes = [];
+  for (let point = 1; point <= total; point++) {
+    const { ctx, crash } = await run(point);
+    assert.equal(crash.dead, true, `change ${point} is where the process died`);
+    const state = ctx.state;
+    const why = `died before change ${point} of ${total} (${crash.trace[point - 1].slice(1).join(' ')})`;
+    const first = await startAfterwards(state);
+    assert.equal(first.uv.calls.length, 0, `${why}: the start installs nothing and downloads nothing (an undone rollback would install the newer release again)`);
+    const version = working(state).version;
+    outcomes.push(version);
+    if (version === NEW) {
+      // no change: the new copy is live, the old one kept, as before and under its own record, and nothing holds the upgrade back
+      assert.deepEqual(treeOf(state), ['omnigent', 'omnigent.previous'], why);
+      assert.equal(markerOf(previousOf(state)), OLD, why);
+      assert.deepEqual([previousRecord(state).from, previousRecord(state).to, previousRecord(state).keptAt], [OLD, NEW, KEPT_ISO], `${why}: the kept copy is the old release, replaced by the new one, with its own week`);
+      assert.equal(readAttempt(state), null, `${why}: a request that nothing followed is cleared`);
+      assert.equal(first.result.upgrade, undefined, why);
+    } else {
+      // the requested rollback: the old copy is live, nothing is kept, nothing waits, and the newer release is held back
+      assert.equal(version, OLD, why);
+      assert.deepEqual(treeOf(state), ['omnigent'], why);
+      assert.equal(fs.existsSync(path.join(state, 'replace', 'previous.json')), false, why);
+      assert.equal(fs.existsSync(path.join(state, 'replace', 'journal.json')), false, why);
+      const hold = readAttempt(state);
+      assert.deepEqual([hold?.reason, hold?.from, hold?.to], ['rollback-requested', OLD, NEW], why);
+      assert.equal(first.result.upgrade?.reason, 'rollback-requested', why);
+    }
+    for (const name of ['omnigent', 'omni']) assert.equal(fs.readlinkSync(launcher(state, name)), path.join(toolDir(state), 'bin', name), `${why}: ${name} launcher`);
+    assert.equal(working(state).resolves, true, why);
+    // a second start changes nothing
+    const second = await startAfterwards(state);
+    assert.equal(second.uv.calls.length, 0, why);
+    assert.equal(working(state).version, version, why);
+    assert.deepEqual(treeOf(state), version === NEW ? ['omnigent', 'omnigent.previous'] : ['omnigent'], why);
+  }
+  // the swap is a single step: before it every point ends as it was, after it every point ends rolled back
+  const flip = outcomes.indexOf(OLD);
+  assert.ok(flip > 0, 'some points end with no change');
+  assert.ok(outcomes.slice(0, flip).every(version => version === NEW) && outcomes.slice(flip).every(version => version === OLD), outcomes.join(' '));
+  assert.equal(outcomes.length, total);
+  t.diagnostic(`${total} places to stop: ${flip} end with no change, ${total - flip} with the requested rollback`);
 });

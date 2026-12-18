@@ -36,12 +36,17 @@ const CASES = [
   ['in-use, going back, unknown', { reason: 'in-use', back: true, known: false }],
   ['in-use, going back, a long list', { reason: 'in-use', back: true, damage: 'missing-core-distribution', blockers: blockers(8, 'x'.repeat(120)), blockerCount: 40 }],
   ['own-conversation with damage', { reason: 'own-conversation', damage: 'unreadable-distribution' }],
+  ['copy-waiting', { reason: 'copy-waiting' }],
+  ['copy-waiting with damage', { reason: 'copy-waiting', damage: 'missing-core-distribution' }],
+  ['quit-by-hand', { reason: 'quit-by-hand' }],
+  ['quit-by-hand, going back', { reason: 'quit-by-hand', back: true }],
+  ['quit-by-hand with damage', { reason: 'quit-by-hand', damage: 'unreadable-distribution' }],
   ['everything at once', { reason: 'download-failed', detail: 'x'.repeat(300), damage: 'unreadable-distribution', blockers: blockers(8), blockerCount: 40 }],
   ['in-use with damage and a long list', { reason: 'in-use', damage: 'missing-core-distribution', blockers: blockers(8, 'x'.repeat(120)), blockerCount: 40 }],
 ];
 
 test('every pending reason has a text in the three languages that fits the Settings page and names the command', () => {
-  assert.deepEqual([...UPGRADE_REASONS].sort(), ['back-failed', 'download-failed', 'in-use', 'low-disk', 'newer-installed', 'own-conversation', 'replacing', 'rollback-failed', 'rollback-requested', 'rolled-back', 'verify-failed']);
+  assert.deepEqual([...UPGRADE_REASONS].sort(), ['back-failed', 'copy-waiting', 'download-failed', 'in-use', 'low-disk', 'newer-installed', 'own-conversation', 'quit-by-hand', 'replacing', 'rollback-failed', 'rollback-requested', 'rolled-back', 'verify-failed']);
   for (const [name, input] of CASES) {
     const notice = upgradeNotice({ ...base, ...input });
     assert.deepEqual(Object.keys(notice.hints), ['en', 'zh-TW', 'zh-CN'], name);
@@ -54,7 +59,7 @@ test('every pending reason has a text in the three languages that fits the Setti
     }
     assert.ok(notice.hints.en.includes(input.from ?? base.from) || input.reason === 'rollback-failed', `${name}: says which Omnigent it is about`);
     // An interrupted swap is finished by plain repair, whichever way it was going; a refusal of the rollback is run again.
-    assert.equal(notice.command, ['rollback-failed', 'replacing'].includes(input.reason) ? 'pi-omnigent repair' : input.back ? 'pi-omnigent repair --rollback' : 'pi-omnigent repair --update', name);
+    assert.equal(notice.command, ['rollback-failed', 'replacing', 'copy-waiting'].includes(input.reason) ? 'pi-omnigent repair' : input.back ? 'pi-omnigent repair --rollback' : 'pi-omnigent repair --update', name);
     assert.equal(upgradeCommand({ ...base, ...input }), notice.command);
     assert.equal(notice.reason, input.reason ?? null, name);
     const taiwan = notice.hints['zh-TW'], mainland = notice.hints['zh-CN'];
@@ -126,6 +131,24 @@ test('going back has its own words: what was put back, what holds it, and what t
   assert.match(text({ reason: 'replacing', back: true }).en, /run pi-omnigent repair, which puts the old copy back or finishes the check\.$/);
   // Where the old copy stays, and for how long, is part of what a low disk costs.
   assert.match(text({ reason: 'low-disk', free: 1, needed: 2 }).en, /the old copy stays until the new one is checked and has connected once/);
+});
+
+test('a Mac whose host an earlier version of the plugin started is told to quit it by hand once, and which command to run again', () => {
+  const text = reason => upgradeNotice({ ...base, ...reason }).hints;
+  const update = text({ reason: 'quit-by-hand' }), back = text({ reason: 'quit-by-hand', back: true });
+  assert.match(update.en, /^Omnigent 0\.16\.0 is still installed and working, and nothing was stopped or changed\. The plugin's host on this Mac was started by an earlier version of the plugin/);
+  assert.match(update.en, /Quit it by hand once \(the "omnigent host" process, for example in Activity Monitor\), then run pi-omnigent repair --update again\./);
+  assert.match(back.en, /then run pi-omnigent repair --rollback again\./);
+  assert.match(update['zh-TW'], /^Omnigent 0\.16\.0 仍在運作中，沒有停止或更動任何東西。這台 Mac 上的外掛主機是舊版外掛啟動的.*請先手動結束它一次（名為 omnigent host 的程式，例如在「活動監視器」中），再重新執行 pi-omnigent repair --update。/);
+  assert.match(back['zh-TW'], /再重新執行 pi-omnigent repair --rollback。/);
+  assert.match(update['zh-CN'], /^Omnigent 0\.16\.0 仍在运行，没有停止或改动任何东西。这台 Mac 上的插件主机是旧版插件启动的.*请先手动结束它一次（名为 omnigent host 的进程，例如在“活动监视器”中），再重新执行 pi-omnigent repair --update。/);
+  assert.match(back['zh-CN'], /再重新执行 pi-omnigent repair --rollback。/);
+  for (const hints of [update, back]) for (const value of Object.values(hints)) assert.ok(!/container|容器/.test(value), 'nothing of the generic text that speaks of a container');
+  // An update that finds an earlier old copy still waiting says what to run first, and then what to run again.
+  const waiting = text({ reason: 'copy-waiting', from: '0.23.0', to: '0.23.0' });
+  assert.match(waiting.en, /^Omnigent 0\.23\.0 is still installed and working\. 0\.23\.0 was not installed because an earlier replacement was not finished: its old copy still waits beside the tool folder\. Run pi-omnigent repair, which finishes or undoes it, then run pi-omnigent repair --update again\.$/);
+  assert.match(waiting['zh-TW'], /先前的更換尚未完成：舊版仍放在工具資料夾旁。請先執行 pi-omnigent repair（會完成或還原先前的更換），再執行 pi-omnigent repair --update。$/);
+  assert.match(waiting['zh-CN'], /之前的更换尚未完成：旧版仍放在工具目录旁。请先执行 pi-omnigent repair（会完成或还原之前的更换），再执行 pi-omnigent repair --update。$/);
 });
 
 test('a very long program path is shortened in the last resort, never the command or the note', () => {

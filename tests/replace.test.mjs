@@ -7,8 +7,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { installDependencies, runCommand } from '../src/installer.mjs';
 import {
-  KEPT_MAX_AGE_MS, RETRY_AFTER_MS, asideDir, clearAttempt, dropAside, findFlock, keepAside, keptReplacement, putBack, readAttempt, recentFailure,
-  recoverInterrupted, releasePrevious, replacementInProgress, restorePrevious, setAside, startReplacement, summarizeUvError, toolLockHeld,
+  KEPT_MAX_AGE_MS, RETRY_AFTER_MS, acceptAside, asideDir, clearAttempt, dropAside, findFlock, holdForRollback, keepAside, keptReplacement, putBack, readAttempt,
+  recentFailure, recoverInterrupted, releasePrevious, replacementInProgress, restorePrevious, setAside, startReplacement, summarizeUvError, toolLockHeld,
   warmCache, warmupMode, writeAttempt,
 } from '../src/replace.mjs';
 import {
@@ -571,7 +571,7 @@ test('two starts of Pi Web at once cannot replace the copy twice: the second fin
   // uv (the orphan of the killed process) still holds the tool folder's lock: the new start refuses to touch it.
   const uv = standInUv(state);
   const run = async (command, args, options) => (command === flock ? { code: 75 } : uv.run(command, args, options));
-  const refused = await installDependencies(worldOptions(state, { run, recovery: { lockWaitMs: 20, sleep: async () => { await new Promise(resolve => setTimeout(resolve, 10)); } } }));
+  const refused = await installDependencies(worldOptions(state, { run }, { recovery: { lockWaitMs: 20, sleep: async () => { await new Promise(resolve => setTimeout(resolve, 10)); } } }));
   assert.equal(refused.ok, false);
   assert.match(refused.issues[0], /being replaced by another process/);
   assert.equal(markerOf(asideOf(state)), OLD, 'the old copy is where it was');
@@ -587,7 +587,9 @@ test('a managed copy with a missing or unreadable core distribution is replaced,
     assert.equal(result.ok, true, `${damaged}: ${JSON.stringify(result.issues)}`);
     assert.deepEqual(uv.calls.map(call => call.args.slice(0, 2).join(' ')), ['pip install', 'tool install'], damaged);
     assert.deepEqual(result.upgrade, { state: 'applied', from: NEW, to: NEW, damage: damaged === 'no-metadata' ? 'missing-core-distribution' : damaged }, damaged);
-    assertWorking(state, NEW, damaged, { kept: NEW });
+    // The copy that was replaced is the same release and damaged: it is no way back to anything, so nothing is kept.
+    assertWorking(state, NEW, damaged, {});
+    assert.equal(keptReplacement(state), null, damaged);
     assert.equal(fs.existsSync(path.join(toolDir(state), 'lib', 'python3.12', 'site-packages', 'stray-1.0.dist-info')), false, 'a fresh environment has no stray folder');
   }
 });
@@ -797,15 +799,21 @@ test('a kept copy that no host ever connected from is released by the first star
   assert.deepEqual(await recoverInterrupted(options(keptAt + KEPT_MAX_AGE_MS)), { state: 'none' });
   assertWorking(state, NEW, 'a week', {});
   assert.equal(KEPT_MAX_AGE_MS, 7 * 24 * 3_600_000);
-  // A kept copy whose record is gone is dated by the folder.
+  // A kept copy whose record is gone is dated by the folder, and named by it: it says which release it is, and what replaced it is what is live.
   const lost = world(t);
   setAside(lost, { from: OLD, to: NEW });
   installEnv(lost, NEW);
   await keepAside(lost);
   fs.unlinkSync(path.join(lost, 'replace', 'previous.json'));
   const found = keptReplacement(lost);
-  assert.deepEqual([found.from, found.to], ['', '']);
+  assert.deepEqual([found.from, found.to], [OLD, NEW]);
   assert.ok(Math.abs(found.keptAt - Date.now()) < 60_000);
+  // A record that names nothing (blank strings) is read the same way.
+  fs.writeFileSync(path.join(lost, 'replace', 'previous.json'), JSON.stringify({ schema: 1, keptAt: new Date(found.keptAt).toISOString(), from: '', to: '', links: [] }));
+  assert.deepEqual([keptReplacement(lost).from, keptReplacement(lost).to], [OLD, NEW]);
+  // and a record that names them is not second-guessed
+  fs.writeFileSync(path.join(lost, 'replace', 'previous.json'), JSON.stringify({ schema: 1, keptAt: new Date(found.keptAt).toISOString(), from: '0.15.0', to: '0.19.0', links: [] }));
+  assert.deepEqual([keptReplacement(lost).from, keptReplacement(lost).to], ['0.15.0', '0.19.0']);
 });
 
 test('restorePrevious swaps the kept copy back for the live one, with the launcher links, and leaves nothing to put back again', async t => {
@@ -846,12 +854,297 @@ test('an interrupted rollback is finished or undone by the ordinary recovery: th
     installEnv(state, NEW);
     await keepAside(state);
     fs.renameSync(previousOf(state), asideOf(state));
-    fs.writeFileSync(path.join(state, 'replace', 'journal.json'), JSON.stringify({ schema: 1, phase: 'installing', from: NEW, to: OLD, links: [] }));
+    fs.writeFileSync(path.join(state, 'replace', 'journal.json'), JSON.stringify({ schema: 1, phase: 'installing', from: NEW, to: OLD, rollback: true, links: [] }));
     if (live === 'absent') fs.rmSync(toolDir(state), { recursive: true });
     const recovered = await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) });
     if (live === 'verified') { assert.equal(recovered.state, 'committed'); assertWorking(state, NEW, live, { kept: OLD }); }
     else { assert.equal(recovered.state, 'restored'); assertWorking(state, OLD, live); }
   }
+});
+
+// One kind of rename made to fail the way a permission change or a full disk would. `fails(from, to)` picks the renames; every
+// other one is done. Undone by the returned function, and at the end of the test whatever happens.
+function failRenames(t, fails, code = 'EACCES') {
+  const original = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (fails(String(from), String(to))) throw Object.assign(new Error(`${code}: simulated`), { code });
+    return original(from, to);
+  };
+  const restore = () => { fs.renameSync = original; };
+  t.after(restore);
+  return restore;
+}
+const previousRecord = state => JSON.parse(fs.readFileSync(path.join(state, 'replace', 'previous.json'), 'utf8'));
+const DAY = 24 * 3_600_000;
+
+test('an interrupted way back leaves the kept copy under its own record: the release it is, the release that replaced it, and its own week', async t => {
+  // 1. what restorePrevious leaves when its first move out of the way fails (the live copy cannot be renamed): the kept copy
+  //    waits beside the tool folder, with the journal of the way back; the live copy still verifies, so recovery keeps the kept copy again.
+  const state = world(t);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  const keptAt = Date.now() - 3 * DAY;
+  await keepAside(state, { now: () => keptAt });
+  assert.deepEqual([previousRecord(state).from, previousRecord(state).to], [OLD, NEW]);
+  const restore = failRenames(t, from => from === toolDir(state));
+  const stopped = await restorePrevious(state);
+  restore();
+  assert.equal(stopped.ok, false);
+  assert.equal(journal(state).rollback, true, 'the journal says the copy beside the tool folder is the kept one');
+  assert.deepEqual([journal(state).from, journal(state).to], [NEW, OLD], 'from is what is live, to is what goes live');
+  assert.equal(markerOf(asideOf(state)), OLD);
+  assert.equal(replacementInProgress(state), true);
+  assert.deepEqual(await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) }), { state: 'committed' });
+  assertWorking(state, NEW, 'recovered', { kept: OLD });
+  const record = previousRecord(state);
+  assert.deepEqual([record.from, record.to], [OLD, NEW], 'the kept copy is the old release, replaced by the new one: not the other way round');
+  assert.equal(record.keptAt, new Date(keptAt).toISOString(), 'it keeps the week it had');
+  assert.deepEqual([keptReplacement(state).from, keptReplacement(state).to], [OLD, NEW]);
+  // and it still is a way back: going back again works and lands on the old release
+  assert.deepEqual(await restorePrevious(state), { ok: true });
+  assertWorking(state, OLD, 'back');
+
+  // 2. a journal that an earlier build wrote for the same swap (no flag, the direction the other way round) is read by what the copy is.
+  const legacy = world(t);
+  setAside(legacy, { from: OLD, to: NEW });
+  installEnv(legacy, NEW);
+  await keepAside(legacy);
+  fs.renameSync(previousOf(legacy), asideOf(legacy));
+  fs.unlinkSync(path.join(legacy, 'replace', 'previous.json'));
+  fs.writeFileSync(path.join(legacy, 'replace', 'journal.json'), JSON.stringify({ schema: 1, phase: 'installing', from: NEW, to: OLD, links: [] }));
+  assert.equal((await recoverInterrupted({ stateDir: legacy, run: standInUv(legacy).run, verifyLive: verifyFrom(legacy) })).state, 'committed');
+  assert.deepEqual([previousRecord(legacy).from, previousRecord(legacy).to], [OLD, NEW]);
+  // and a journal whose direction is wrong in the other way is corrected the same way
+  const reversed = world(t);
+  setAside(reversed, { from: NEW, to: OLD }); // says the aside copy is NEW; it is OLD
+  installEnv(reversed, NEW);
+  await keepAside(reversed);
+  assert.deepEqual([previousRecord(reversed).from, previousRecord(reversed).to], [OLD, NEW]);
+});
+
+test('every place the way back can stop ends with the kept copy kept or put back, and its record right', async t => {
+  // restorePrevious stopped by a fault at each of its moves in turn (what a kill leaves is the same: the moves that were done,
+  // and none after). Then the ordinary recovery. Either the old release is live and nothing is kept, or the new one is live
+  // and the old one is kept, as what it is.
+  for (const point of ['the journal', 'the kept copy beside the tool folder', 'the live copy out of the way', 'the kept copy into place']) {
+    const state = world(t);
+    setAside(state, { from: OLD, to: NEW });
+    installEnv(state, NEW);
+    const keptAt = Date.now() - 2 * DAY;
+    await keepAside(state, { now: () => keptAt });
+    const fails = {
+      'the journal': (from, to) => to === path.join(state, 'replace', 'journal.json'),
+      'the kept copy beside the tool folder': (from, to) => to === asideOf(state),
+      'the live copy out of the way': (from, to) => from === toolDir(state) && to === discardOf(state),
+      'the kept copy into place': (from, to) => from === asideOf(state) && to === toolDir(state),
+    }[point];
+    const restore = failRenames(t, fails);
+    const result = await restorePrevious(state);
+    restore();
+    assert.equal(result.ok, false, point);
+    const recovered = await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) });
+    if (point === 'the live copy out of the way' || point === 'the kept copy beside the tool folder' || point === 'the journal') {
+      // the new copy is still live and good
+      assert.ok(['none', 'committed'].includes(recovered.state), `${point}: ${recovered.state}`);
+      assertWorking(state, NEW, point, { kept: OLD });
+      assert.deepEqual([previousRecord(state).from, previousRecord(state).to], [OLD, NEW], point);
+      assert.equal(previousRecord(state).keptAt, new Date(keptAt).toISOString(), `${point}: its own week`);
+    } else {
+      // the live copy was moved out of the way and the kept one could not be moved in: recovery puts the kept copy in
+      assert.equal(recovered.state, 'restored', point);
+      assertWorking(state, OLD, point);
+    }
+  }
+});
+
+test('an explicit update at the release that is installed reinstalls it, deletes the copy it replaced, and leaves an older kept copy as it was, with its own week', async t => {
+  const state = world(t);
+  assert.equal((await installDependencies(worldOptions(state, standInUv(state)))).ok, true);
+  assertWorking(state, NEW, 'replaced', { kept: OLD });
+  const file = path.join(state, 'replace', 'previous.json');
+  fs.writeFileSync(file, JSON.stringify({ ...previousRecord(state), keptAt: new Date(Date.now() - 3 * DAY).toISOString() }));
+  const before = fs.readFileSync(file, 'utf8');
+  const uv = standInUv(state);
+  const again = await installDependencies(worldOptions(state, uv, { update: true }));
+  assert.equal(again.ok, true, JSON.stringify(again.issues));
+  assert.deepEqual(uv.calls.map(call => call.args.slice(0, 2).join(' ')), ['pip install', 'tool install'], 'the release was installed again');
+  assertWorking(state, NEW, 'reinstalled', { kept: OLD });
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'the record of the older copy is the file it was, with the week it had');
+  assert.deepEqual(again.warnings, [], 'nothing to warn about: the copy that was replaced is the same release and is no way back');
+  assert.deepEqual(await restorePrevious(state), { ok: true });
+  assertWorking(state, OLD, 'the way back still leads to the older release');
+
+  // without an older kept copy nothing is kept at all
+  const plain = world(t, NEW);
+  const result = await installDependencies(worldOptions(plain, standInUv(plain), { update: true }));
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assertWorking(plain, NEW, 'reinstalled', {});
+  assert.equal(keptReplacement(plain), null);
+  assert.equal((await restorePrevious(plain)).ok, false, 'so there is nothing to go back to');
+});
+
+test('recovery that finishes an interrupted reinstall of the installed release deletes the copy it replaced and leaves the older kept copy alone', async t => {
+  const state = world(t);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  await keepAside(state);
+  const file = path.join(state, 'replace', 'previous.json');
+  const before = fs.readFileSync(file, 'utf8');
+  setAside(state, { from: NEW, to: NEW });
+  installEnv(state, NEW);
+  assert.deepEqual(await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) }), { state: 'committed' });
+  assertWorking(state, NEW, 'committed', { kept: OLD });
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  // and when the reinstall did not get anywhere the copy that was set aside is put back, the kept one is not touched either
+  setAside(state, { from: NEW, to: NEW });
+  assert.equal((await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) })).state, 'restored');
+  assertWorking(state, NEW, 'put back', { kept: OLD });
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('acceptAside keeps the old copy, except one that is no way back; and says why not, or why it could not', async t => {
+  const state = world(t);
+  assert.deepEqual(await acceptAside(state), { ok: false, detail: 'there is no old copy to keep' });
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  assert.deepEqual(await acceptAside(state), { ok: true, kept: true });
+  assertWorking(state, NEW, 'kept', { kept: OLD });
+  setAside(state, { from: NEW, to: NEW });
+  installEnv(state, NEW);
+  assert.deepEqual(await acceptAside(state), { ok: true, kept: false, why: 'same-release' });
+  assertWorking(state, NEW, 'the same release', { kept: OLD });
+  const damaged = world(t, OLD, { damaged: 'missing-core-distribution' });
+  setAside(damaged, { from: OLD, to: NEW });
+  installEnv(damaged, NEW);
+  assert.deepEqual(await acceptAside(damaged), { ok: true, kept: false, why: 'damaged' });
+  assertWorking(damaged, NEW, 'a damaged old copy', {});
+  // a copy of the way back is always kept again, whatever it looks like
+  const back = world(t);
+  setAside(back, { from: OLD, to: NEW });
+  installEnv(back, NEW);
+  await keepAside(back);
+  assert.deepEqual(await restorePrevious(back), { ok: true });
+  assertWorking(back, OLD, 'back');
+  assert.deepEqual([keptReplacement(back)], [null]);
+});
+
+test('a damaged old copy is not kept as the way back: the guard would refuse it once it was back', async t => {
+  const state = world(t, OLD, { damaged: 'missing-core-distribution' });
+  const result = await installDependencies(worldOptions(state, standInUv(state)));
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assertWorking(state, NEW, 'replaced', {});
+  assert.equal(keptReplacement(state), null);
+});
+
+test('an old copy that cannot be kept is said so in the result and in the steps, waits beside the tool folder, and is kept by the next start', async t => {
+  const state = world(t);
+  const restore = failRenames(t, (from, to) => from === asideOf(state) && to === previousOf(state));
+  const result = await installDependencies(worldOptions(state, standInUv(state)));
+  assert.equal(result.ok, true, 'the new copy is installed and works: this is not a failure of the install');
+  assert.equal(working(state).version, NEW);
+  assert.equal(result.warnings.length, 1, JSON.stringify(result.warnings));
+  assert.equal(result.warnings[0], 'Omnigent 0.23.0 is installed and working, but the old copy (0.16.0) still waits beside the tool folder: the old copy could not be kept as the way back (EACCES). The next start of Pi Web, or pi-omnigent repair, tries again; pi-omnigent repair --rollback is not available until then.');
+  assert.ok(result.steps.some(step => step.dependency === 'omnigent' && step.action === 'keep' && step.status === 'failed'));
+  assert.equal(markerOf(asideOf(state)), OLD);
+  assert.equal(keptReplacement(state), null);
+  assert.equal(journal(state).phase, 'installing');
+  restore();
+  const next = await installDependencies(worldOptions(state, standInUv(state)));
+  assert.ok(next.steps.some(step => step.action === 'recovery' && step.status === 'committed'));
+  assert.deepEqual(next.warnings, []);
+  assertWorking(state, NEW, 'kept by the next start', { kept: OLD });
+  assert.deepEqual([keptReplacement(state).from, keptReplacement(state).to], [OLD, NEW]);
+});
+
+test('recovery that finds the new copy good but cannot keep the old one says so, and the old copy stays where it is', async t => {
+  const state = world(t);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  const restore = failRenames(t, (from, to) => from === asideOf(state) && to === previousOf(state));
+  const recovered = await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) });
+  assert.deepEqual(recovered, { state: 'committed', kept: false, detail: 'the old copy could not be kept as the way back (EACCES)' });
+  assert.equal(markerOf(asideOf(state)), OLD);
+  assert.equal(working(state).version, NEW, 'the live copy is what runs');
+  // the same through a start of the installation: a warning, the step, and ok
+  const result = await installDependencies(worldOptions(state, standInUv(state)));
+  assert.equal(result.ok, true, JSON.stringify(result.issues));
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /^Omnigent 0\.23\.0 is installed and working, but the old copy still waits beside the tool folder: the old copy could not be kept as the way back \(EACCES\)\. /, 'the release of the old copy is not known here: recovery only knows the journal');
+  assert.ok(result.steps.some(step => step.action === 'keep' && step.status === 'failed'));
+  restore();
+  assert.deepEqual(await recoverInterrupted({ stateDir: state, run: standInUv(state).run, verifyLive: verifyFrom(state) }), { state: 'committed' });
+  assertWorking(state, NEW, 'kept', { kept: OLD });
+});
+
+test('keepAside that cannot move the old copy changes nothing: the copy and its journal stay', async t => {
+  const state = world(t);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  const restore = failRenames(t, (from, to) => to === previousOf(state));
+  const failed = await keepAside(state);
+  restore();
+  assert.deepEqual(failed, { ok: false, detail: 'the old copy could not be kept as the way back (EACCES)' });
+  assert.equal(markerOf(asideOf(state)), OLD);
+  assert.equal(journal(state).phase, 'installing');
+  assert.equal(keptReplacement(state), null);
+  assert.deepEqual(await keepAside(state), { ok: true }, 'and it works once the fault is gone');
+  assert.deepEqual(await keepAside(state), { ok: false, detail: 'there is no old copy to keep' });
+  // a drop that cannot remove the old copy says so too
+  const other = world(t);
+  setAside(other, { from: OLD, to: NEW });
+  installEnv(other, NEW);
+  const stuck = failRenames(t, (from, to) => to === discardOf(other));
+  assert.deepEqual(await dropAside(other), { ok: false, detail: 'the old copy could not be removed (EACCES)' });
+  stuck();
+  assert.equal(markerOf(asideOf(other)), OLD);
+});
+
+test('an explicit update that finds an old copy still waiting downloads nothing and says which command finishes it', async t => {
+  const state = world(t);
+  setAside(state, { from: OLD, to: NEW });
+  installEnv(state, NEW);
+  failRenames(t, (from, to) => from === asideOf(state) && to === previousOf(state));
+  const uv = standInUv(state);
+  // `update: true` at the release that is installed: recovery commits and cannot keep the old copy; the update then finds it waiting.
+  const result = await installDependencies(worldOptions(state, uv, { update: true }));
+  assert.equal(uv.calls.filter(call => call.args[0] === 'pip').length, 0, 'nothing is downloaded while an old copy waits');
+  assert.equal(uv.calls.filter(call => call.args[0] === 'tool').length, 0, 'and nothing is installed');
+  assert.equal(result.ok, false);
+  assert.equal(result.upgrade.reason, 'copy-waiting');
+  assert.notEqual(result.upgrade.reason, 'rolled-back');
+  assert.match(result.issues.at(-1), /was not installed because an earlier replacement was not finished: its old copy still waits beside the tool folder\. Run pi-omnigent repair, which finishes or undoes it, then run pi-omnigent repair --update again\./);
+  assert.ok(!result.issues.some(issue => /put back unchanged/.test(issue)), 'the old text of a copy that was put back is not given for a copy that was never moved');
+  assert.equal(markerOf(asideOf(state)), OLD, 'the waiting copy was not touched');
+  assert.equal(working(state).version, NEW);
+  // startReplacement says the same in its own words
+  const refused = await startReplacement({ stateDir: state, run: standInUv(state).run, uv: '/stand-in/uv', env: {}, pinned: '0.24.0', from: NEW });
+  assert.deepEqual(refused, { ok: false, reason: 'copy-waiting', detail: 'an earlier old copy is still waiting to be put back or removed' });
+  // setAside is the one that is refused when it is asked directly
+  assert.deepEqual(setAside(state, { from: NEW, to: '0.24.0' }), { ok: false, waiting: true, detail: 'an earlier old copy is still waiting to be put back or removed' });
+});
+
+test('holdForRollback writes the request first, says when it could not, and undo puts the earlier record back or none', async t => {
+  const state = world(t);
+  const at = Date.parse('2026-12-01T00:00:00Z');
+  // nothing recorded before: undo leaves nothing
+  const first = holdForRollback(state, { from: OLD, to: NEW }, () => at);
+  assert.equal(first.ok, true);
+  assert.equal(readAttempt(state).reason, 'rollback-requested');
+  assert.equal(recentFailure(state, { from: OLD, to: NEW }, () => at + 90 * DAY)?.reason, 'rollback-requested', 'the hold never expires');
+  first.undo();
+  assert.equal(readAttempt(state), null);
+  // an earlier failure is put back as it was, with its own time
+  writeAttempt(state, { state: 'pending', from: OLD, to: NEW, reason: 'verify-failed', detail: 'it reports 0.99.0' }, () => at);
+  const second = holdForRollback(state, { from: OLD, to: NEW }, () => at + 1000);
+  assert.equal(readAttempt(state).reason, 'rollback-requested');
+  second.undo();
+  assert.deepEqual([readAttempt(state).reason, readAttempt(state).detail, readAttempt(state).at], ['verify-failed', 'it reports 0.99.0', at]);
+  // a record that cannot be written is not ok, and nothing is changed
+  const blocked = world(t);
+  fs.mkdirSync(path.join(blocked, 'replace', 'attempt.json'), { recursive: true });
+  const refused = holdForRollback(blocked, { from: OLD, to: NEW });
+  assert.equal(refused.ok, false);
+  assert.equal(writeAttempt(blocked, { state: 'pending', from: OLD, to: NEW, reason: 'verify-failed' }), false);
 });
 
 test('a replacement keeps the old copy as the way back, runs the import check on the new copy only, and drops the older kept copy when it is accepted', async t => {
@@ -869,9 +1162,11 @@ test('a replacement keeps the old copy as the way back, runs the import check on
   const failing = await installDependencies(worldOptions(state, standInUv(state, { tool: 'fail-early' }), { update: true, smoke }));
   assert.equal(failing.ok, false);
   assertWorking(state, NEW, 'rolled back', { kept: OLD });
-  const again = await installDependencies(worldOptions(state, standInUv(state), { update: true, smoke }));
+  const newer = '0.24.0';
+  const again = await installDependencies(worldOptions(state, standInUv(state), { update: true, smoke, env: { PATH: '/stand-in', SAFE: 'preserved', PI_OMNIGENT_VERSION: newer } }));
   assert.equal(again.ok, true, JSON.stringify(again.issues));
-  assertWorking(state, NEW, 'replaced again', { kept: NEW });
+  assertWorking(state, newer, 'replaced again', { kept: NEW });
+  assert.deepEqual(keptReplacement(state) && [keptReplacement(state).from, keptReplacement(state).to], [NEW, newer], 'the copy that was replaced last is the way back now');
 });
 
 test('a new copy that cannot import what the host runs is not accepted: the old copy goes back, and the reason is verify-failed', async t => {

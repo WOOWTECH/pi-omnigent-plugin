@@ -94,7 +94,7 @@ v0.3.9 在登入／修復及 Codex 驗證時，將明確設定的 gateway／key�
 - `/omnigent reconnect`：先取消連結，再重新詢問 server、帳號與遮罩密碼。
 - `/omnigent status`：主機、三種引擎與驗證狀態。
 - `/omnigent open`：取得 Omnigent 介面連結，在瀏覽器開啟。
-- `/omnigent repair`：重新連線並驗證。命令列 `pi-omnigent repair --update` 另外同意更換 Omnigent：先確認沒有別的程序會讓舊版繼續被使用、也不是在該 host 的對話裡執行（請在一般的終端機視窗執行），再停止插件自己的 host、等它留下的程序離開、更換成釘選版本（先下載、舊版改名保留，失敗會放回）、驗證後啟動新 host；更換被拒絕或失敗時重新啟動舊 host。`pi-omnigent repair --rollback`（同樣在一般的終端機視窗執行）把被取代的舊版換回來並重新啟動 host；只在新版尚未從 host 連線成功、且保留未滿 7 天時可用，之後新版被擱置，直到 `pi-omnigent repair --update`（說明見 [maintenance preservation](docs/maintenance-preservation.md)）。
+- `/omnigent repair`：重新連線並驗證。命令列 `pi-omnigent repair --update` 另外同意更換 Omnigent：先確認沒有別的程序會讓舊版繼續被使用、也不是在該 host 的對話裡執行（請在一般的終端機視窗執行），再停止插件自己的 host、等它留下的程序離開、更換成釘選版本（先下載、舊版改名保留，失敗會放回）、驗證後啟動新 host；更換被拒絕或失敗時重新啟動舊 host。`pi-omnigent repair --rollback`（同樣在一般的終端機視窗執行）把被取代的舊版換回來並重新啟動 host；只在新版尚未從 host 連線成功、且保留未滿 7 天時可用，之後新版被擱置，直到 `pi-omnigent repair --update`。換回前會先記下這個要求，所以中途被中斷（當機、被強制結束）時，下次啟動不是維持原狀，就是完成換回，不會又把新版裝回來；舊版若因故還沒能保留，會先說明有一次更換尚未完成，請先執行 `pi-omnigent repair`。在 Mac 上，若 host 是舊版插件啟動的，本版無法安全辨認而不會停止它：訊息會說明要手動結束一次 `omnigent host` 程序（例如在「活動監視器」），再重新執行同一個指令（說明見 [maintenance preservation](docs/maintenance-preservation.md)）。
 - `/omnigent verify`：驗證當下已安裝引擎的實際回覆。
 - `/omnigent catalog`：查看主機可用模型、引擎與 Agent 模板。
 

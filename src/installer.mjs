@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { DEFAULT_OUTPUT_LIMIT, probeTimeoutMs } from './common.mjs';
 import { ensureMaintenance, MAINTENANCE_REASON } from './maintenance.mjs';
-import { isManaged, managedDamage, managedToolDir, omnigentDrift, replacementShortage, settleToolIdle } from './upgrade.mjs';
+import { isManaged, managedDamage, managedToolDir, omnigentDrift, replacementShortage, sameRelease, settleToolIdle } from './upgrade.mjs';
 import { clearAttempt, recentFailure, recoverInterrupted, startReplacement, summarizeUvError, writeAttempt } from './replace.mjs';
 import { smokeImport } from './smoke.mjs';
 import { upgradeSentence } from './upgrade-text.mjs';
@@ -204,12 +204,6 @@ function versionAtLeast(actual, minimum) {
   return true;
 }
 
-/** The same MAJOR.MINOR.PATCH (the probe reads no pre-release suffix, so neither side's is compared). */
-function sameRelease(actual, wanted) {
-  const left = /^(\d+)\.(\d+)\.(\d+)/.exec(String(actual ?? ''))?.slice(1, 4).join('.');
-  return left !== undefined && left === /^(\d+)\.(\d+)\.(\d+)/.exec(String(wanted ?? ''))?.slice(1, 4).join('.');
-}
-
 function blankDiscovery() {
   return Object.fromEntries(DISCOVERY_NAMES.map(name => [name, { available: false, path: null }]));
 }
@@ -226,6 +220,14 @@ export function maintenanceIssue(reason) {
   const base = `Omnigent maintenance preservation could not be verified (reason: ${reason}).`;
   if (reason === 'unsafe-source-file') return `${base} A file the guard reads is hard-linked, not a regular file, or too large. The usual cause is a managed Omnigent installed by plugin 0.3.34 or earlier on Linux, which shares its files with the uv cache; reinstall it with pi-omnigent repair --update (or rerun a native installer that repairs hard links), then retry.`;
   return `${base} Use the reviewed SDK source and retry.`;
+}
+
+// What is said when the old copy of an accepted replacement could not be settled (kept as the way back, or deleted when it is no
+// way back) and so still waits beside the tool folder: the new copy works, the next start (or `pi-omnigent repair`) tries again,
+// and `pi-omnigent repair --rollback` is not available meanwhile (it says a replacement is unfinished).
+export function keepWarning(from, to, detail) {
+  return `Omnigent ${to} is installed and working, but the old copy${from ? ` (${from})` : ''} still waits beside the tool folder: ${detail || 'it could not be moved'}. `
+    + 'The next start of Pi Web, or pi-omnigent repair, tries again; pi-omnigent repair --rollback is not available until then.';
 }
 
 export async function installDependencies(options = {}) {
@@ -293,6 +295,11 @@ async function installOnce({ update = false, env = process.env, home, stateDir, 
     return result();
   }
   if (recovery.state !== 'none') report('omnigent', 'recovery', recovery.state);
+  // The interrupted replacement was finished in favour of the live copy, but its old copy could not be kept: say so.
+  if (recovery.state === 'committed' && recovery.kept === false && recovery.detail) {
+    warnings.push(keepWarning('', versions.omnigent, recovery.detail));
+    report('omnigent', 'keep', 'failed');
+  }
   discovery = { ...blankDiscovery(), ...await find(env, { fresh }) };
   const needs = name => !discovery[name]?.available || (update && isManaged(discovery[name], stateDir));
   let needsOmnigent = needs('omnigent');
@@ -472,8 +479,17 @@ async function installOnce({ update = false, env = process.env, home, stateDir, 
       try { smoked = await smoke(discovery.omnigent, { stateDir, env, run }); } catch { smoked = { ok: false, detail: 'the import check could not be run' }; }
       accepted = smoked?.ok === true;
     }
-    // The old copy is not deleted: it is kept as the way back (pi-omnigent repair --rollback) until a host has connected from the new one.
-    if (accepted) { await replacement.swap.keep(); hold.swap = null; }
+    // The old copy is not deleted: it is kept as the way back (pi-omnigent repair --rollback) until a host has connected from the new one,
+    // unless it is no way back (the same release, or damaged: replace.mjs says). The new copy is accepted either way; when the old
+    // one could not be kept it waits beside the tool folder, and the result says so (the next start tries again).
+    if (accepted) {
+      const settled = await replacement.swap.keep();
+      hold.swap = null;
+      if (settled?.ok !== true) {
+        warnings.push(keepWarning(before, versions.omnigent, settled?.detail));
+        report('omnigent', 'keep', 'failed');
+      }
+    }
     else {
       if (!refused) {
         reason = uvFailure ? 'rolled-back' : 'verify-failed';

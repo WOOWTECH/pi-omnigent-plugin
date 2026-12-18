@@ -47,6 +47,12 @@ function release(version) {
   return found ? found.slice(1, 4).map(Number) : null;
 }
 
+/** The same MAJOR.MINOR.PATCH (the probe reads no pre-release suffix, so neither side's is compared). */
+export function sameRelease(actual, wanted) {
+  const left = /^(\d+)\.(\d+)\.(\d+)/.exec(String(actual ?? ''))?.slice(1, 4).join('.');
+  return left !== undefined && left === /^(\d+)\.(\d+)\.(\d+)/.exec(String(wanted ?? ''))?.slice(1, 4).join('.');
+}
+
 /**
  * The managed Omnigent that is not the pinned version: `{ from, to, newer }`, else null. `newer` is
  * true when the installed one is the later release (replacing it would be a downgrade, which only an
@@ -88,6 +94,32 @@ function readableFile(file) {
   } catch { return false; }
 }
 
+/** The interpreter's site-packages folder of a tool directory (lib/python3.x/site-packages), or null. */
+function sitePackages(toolDir) {
+  try {
+    for (const name of fs.readdirSync(path.join(toolDir, 'lib')).sort()) {
+      const candidate = path.join(toolDir, 'lib', name, 'site-packages');
+      if (/^python3(?:\.\d+)?$/.test(name) && isDirectory(candidate)) return candidate;
+    }
+  } catch { /* no lib directory */ }
+  return null;
+}
+
+/**
+ * The release a copy of Omnigent is, read from the copy itself: its one core `omnigent-<version>.dist-info` that has a
+ * readable METADATA. '' when that cannot be told (no such folder, two of them). The folder is the witness a record
+ * can be checked against (the one a copy kept as the way back has), and the answer when the record is lost.
+ */
+export function copyVersion(toolDir) {
+  const purelib = sitePackages(toolDir);
+  if (!purelib) return '';
+  let names;
+  try { names = fs.readdirSync(purelib); } catch { return ''; }
+  const found = names.map(name => /^omnigent-(\d[^/]*)\.dist-info$/.exec(name)?.[1])
+    .filter(version => version && readableFile(path.join(purelib, `omnigent-${version}.dist-info`, 'METADATA')));
+  return found.length === 1 ? found[0] : '';
+}
+
 /**
  * Whether the managed copy can still be read by the maintenance guard, judged from file names only
  * (the guard reads every *.dist-info in the interpreter's site-packages and needs exactly one core
@@ -99,13 +131,7 @@ function readableFile(file) {
  * not damage: they stay fail-closed.
  */
 function distributionDamage(toolDir) {
-  let purelib = null;
-  try {
-    for (const name of fs.readdirSync(path.join(toolDir, 'lib')).sort()) {
-      const candidate = path.join(toolDir, 'lib', name, 'site-packages');
-      if (/^python3(?:\.\d+)?$/.test(name) && isDirectory(candidate)) { purelib = candidate; break; }
-    }
-  } catch { /* no lib directory */ }
+  const purelib = sitePackages(toolDir);
   if (!purelib) return 'missing-core-distribution';
   let names;
   try { names = fs.readdirSync(purelib).filter(name => name.endsWith('.dist-info')); } catch { return 'missing-core-distribution'; }
@@ -214,10 +240,13 @@ async function processes(procRoot) {
   return pids.length ? pids : null;
 }
 
-/** What is told about a process that runs from the tool directory: its pid and program path, never its arguments. */
-function blocker(pid, argv, prefixes) {
-  const prefix = [...prefixes].find(item => argv[0].startsWith(item + path.sep));
-  return { pid, program: prefix ? path.relative(prefix, argv[0]) : argv[0], ...(hostCommand(argv) ? { host: true } : {}) };
+/**
+ * What is told about a process that runs from the tool directory: its pid and program path, never its arguments.
+ * `program` is the path that places the process in the tool: argv[0], or the script of a Python that is not the tool's own.
+ */
+function blocker(pid, argv, prefixes, program = argv[0]) {
+  const prefix = [...prefixes].find(item => program.startsWith(item + path.sep));
+  return { pid, program: prefix ? path.relative(prefix, program) : program, ...(hostCommand(argv) ? { host: true } : {}) };
 }
 function verdict(found, shown = BLOCKERS_SHOWN) {
   if (!found.length) return { inUse: false, known: true };
@@ -261,12 +290,65 @@ function words(command, prefixes) {
   return text.split(/\s+/).filter(Boolean).map(word => word.replace(/\0(\d+)\0/g, (_, index) => kept[Number(index)]));
 }
 
+// A Python that is not the tool's own can still run the tool's script. On macOS the interpreter of a framework build
+// (python.org, Homebrew, the Xcode tools) starts again as Python.app/Contents/MacOS/Python, so `ps` does not show
+// <tool>/bin/python as the first word but ".../Python.app/Contents/MacOS/Python -I -B <tool>/bin/omnigent host ...";
+// a Python that uv manages (<state>/python/cpython-*/bin/python3.12) or any other can be named as the first word too.
+const PYTHON_PROGRAM = /^python(?:w)?\d*(?:\.\d+)*$/i;
+// Options of the interpreter that take their value as the next word (-W ignore, -X dev, -Q old).
+const VALUE_OPTIONS = new Set(['W', 'X', 'Q']);
+
+/**
+ * The script a `python [options] script args...` line runs: its first word that is not an option, or null when the
+ * line runs a command (-c), a module (-m), standard input (-) or no program at all.
+ */
+function pythonScript(argv) {
+  for (let index = 1; index < argv.length; index++) {
+    const word = argv[index];
+    if (word === '--') return argv[index + 1] ?? null;
+    if (word === '-') return null;
+    if (!word.startsWith('-')) return word;
+    if (word.startsWith('--')) { if (word === '--check-hash-based-pycs') index++; continue; }
+    for (let at = 1; at < word.length; at++) {
+      if (word[at] === 'c' || word[at] === 'm') return null;
+      if (VALUE_OPTIONS.has(word[at])) { if (at === word.length - 1) index++; break; }
+    }
+  }
+  return null;
+}
+
+/**
+ * The path that places a `ps` line in the tool directory, or null when it runs from elsewhere. Its first word is under
+ * the tool (the tool's own Python, a launcher), or it is a Python whose script is: the script itself, or a link that
+ * leads to the tool (the launcher in <state>/bin is one). A tool path that only appears further along (`vim <tool>/x`,
+ * `python /elsewhere.py <tool>/bin/omnigent`, `grep -r <tool>`) is an argument, not the program, and does not count.
+ */
+function placedInTool(argv, starts) {
+  if (starts(argv[0])) return argv[0];
+  if (!PYTHON_PROGRAM.test(path.basename(argv[0]))) return null;
+  const script = pythonScript(argv);
+  if (script === null || !path.isAbsolute(script)) return null;
+  if (starts(script)) return script;
+  try { const real = fs.realpathSync(script); return starts(real) ? real : null; } catch { return null; }
+}
+
+/** The directories that must stay in one piece when a `ps` line is cut into words: the tool and the state directory above it. */
+function keptWhole(prefixes) {
+  const kept = new Set(prefixes);
+  for (const prefix of prefixes) {
+    const parts = prefix.split(path.sep);
+    if (parts.slice(-3).join('/') === 'uv/tools/omnigent' && parts.length > 4) kept.add(parts.slice(0, -3).join(path.sep));
+  }
+  return kept;
+}
+
 /**
  * Is anything running out of this tool directory (a host, its runners and bridges, a user's CLI)?
  * Reads only command lines. On Linux that is /proc/<pid>/cmdline, whose first word is exact; where there is
  * no /proc (macOS) it is the one line `ps` prints per process, read here and not searched with pgrep: a
- * command counts when the WHOLE line starts with `<tool directory>/`, so a path with spaces, `+` or `(` in it
- * means what it says (pgrep and grep -E read a pattern, and POSIX ERE rejects the `(?:` that
+ * command counts when the line STARTS with `<tool directory>/`, or when it is a Python that is not the tool's own
+ * (a framework build, one that uv manages) whose script is under the tool directory (placedInTool), so a path with
+ * spaces, `+` or `(` in it means what it says (pgrep and grep -E read a pattern, and POSIX ERE rejects the `(?:` that
  * a pattern for several spellings needed). When it cannot tell, it answers "in use": a replacement waits rather
  * than guesses. When something runs it names it: `blockers` are up to eight { pid, program } (the program
  * relative to the tool directory, `host: true` for a host) and `blockerCount` counts all of them (`limit` is
@@ -294,11 +376,13 @@ export async function toolInUse(toolDir, { procRoot = '/proc', run, pid = proces
   if (typeof run !== 'function') return { inUse: true, known: false };
   const listed = await listProcesses(run);
   if (!listed) return { inUse: true, known: false };
+  const whole = keptWhole(prefixes);
   const running = [];
   for (const item of listed) {
-    if (item.pid === pid || !starts(item.command)) continue;
-    const argv = words(item.command, prefixes);
-    if (!helperCommand(argv)) running.push(blocker(item.pid, argv, prefixes));
+    if (item.pid === pid) continue;
+    const argv = words(item.command, whole);
+    const program = placedInTool(argv, starts);
+    if (program !== null && !helperCommand(argv)) running.push(blocker(item.pid, argv, prefixes, program));
   }
   return verdict(running, limit);
 }

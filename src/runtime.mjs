@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { locations, readJSON, saveJSON, normalizeServer, locked, runJSON } from './common.mjs';
 import { discover, installDependencies, maintenanceIssue, runCommand, runtimeEnv, wantedOmnigentVersion } from './installer.mjs';
 import { isManaged, managedToolDir, pendingUpgrade, replacementShortage, settleToolIdle, survivesHostStop } from './upgrade.mjs';
-import { KEPT_MAX_AGE_MS, keptReplacement, readAttempt, releasePrevious, replacementInProgress, replacementJournal, restorePrevious, writeAttempt } from './replace.mjs';
+import { KEPT_MAX_AGE_MS, holdForRollback, keptReplacement, readAttempt, releasePrevious, replacementInProgress, replacementJournal, restorePrevious, writeAttempt } from './replace.mjs';
 import { ensureMaintenance } from './maintenance.mjs';
 import { upgradeNotice } from './upgrade-text.mjs';
 import { DEFAULT_PACKAGE_NAME, ownPackageName } from './locate.mjs';
@@ -136,8 +136,10 @@ function upgradeView(ctx) {
   const replacing = replacementInProgress(loc.stateDir);
   if (!due && !replacing) return null;
   const recorded = readAttempt(loc.stateDir);
-  const from = due?.from ?? String(replacementJournal(loc.stateDir)?.from ?? recorded?.from ?? '');
-  const to = due?.to ?? wantedOmnigentVersion(ctx.env);
+  // A swap that waits says which way it was going: a replacement from the old release to the pin, or the way back from the pin to the kept release.
+  const waiting = replacing ? replacementJournal(loc.stateDir) : null;
+  const from = due?.from ?? String(waiting?.from ?? recorded?.from ?? '');
+  const to = String(waiting?.to || '') || (due?.to ?? wantedOmnigentVersion(ctx.env));
   const known = !replacing && recorded && recorded.from === from && recorded.to === to ? Object.fromEntries(NOTICE_FIELDS.filter(key => recorded[key] !== undefined).map(key => [key, recorded[key]])) : {};
   const input = { from, to, ...known, ...(due?.damage ? { damage: due.damage } : {}), ...(replacing ? { reason: 'replacing' } : {}) };
   const notice = upgradeNotice(input);
@@ -386,9 +388,12 @@ function ownHostPids(loc) {
  *    which lives in a tmux scope of its own): the copy would stay in use, the host would be stopped for nothing;
  *  - a command that runs inside a conversation of that host (the adapter says so, HOST_RUNS_THIS_COMMAND): stopping
  *    the host ends the command half way.
+ *  - on a Mac, a host that an earlier version of the plugin started: its receipt has no process start time, so the adapter
+ *    cannot prove the process is the plugin's own and refuses to signal it (HOST_PROCESS_MISMATCH). The generic text of that
+ *    code speaks of a container; here the person is told to quit the host by hand once.
  * `refuse(error, hints)` turns a refusal into what the caller gives back. Returns { refusal } or { stopped }.
  */
-async function stopHostFor(ctx, loc, { from, to, back = false, survivors = survivesHostStop, refuse }) {
+async function stopHostFor(ctx, loc, { from, to, back = false, survivors = survivesHostStop, platform = process.platform, refuse }) {
   const refusal = upgrade => {
     const notice = upgradeNotice({ from, to, ...(back ? { back: true } : {}), ...upgrade });
     return refuse({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details: [notice.hints.en] }, notice.hints);
@@ -402,6 +407,7 @@ async function stopHostFor(ctx, loc, { from, to, back = false, survivors = survi
   const stopped = await ctx.call('stop_host', {});
   if (!stopped.ok) {
     if (stopped.error?.code === 'HOST_RUNS_THIS_COMMAND') return refusal({ reason: 'own-conversation' });
+    if (stopped.error?.code === 'HOST_PROCESS_MISMATCH' && platform === 'darwin') return refusal({ reason: 'quit-by-hand' });
     // A host that was asked to exit and has not left yet may still go; nothing is replaced, and what starts it again is said.
     return refuse(stopped.error?.code === 'HOST_STOP_TIMEOUT'
       ? { ...stopped.error, details: [...(Array.isArray(stopped.error.details) ? stopped.error.details : []), 'The host was asked to exit and may still stop by itself. If it does, start it again with: pi-omnigent repair'] }
@@ -415,7 +421,7 @@ async function stopHostFor(ctx, loc, { from, to, back = false, survivors = survi
 // replacement or something would keep the old copy in use or the command is run from the host's own conversation
 // (nothing is stopped then), otherwise stop the host the plugin started. Returns { refusal } with a failed result
 // to give back, or { stopped } (true when a host of this plugin was stopped and has to be started again).
-async function prepareReplacement(ctx, loc, { diskLow = replacementShortage, survivors } = {}) {
+async function prepareReplacement(ctx, loc, { diskLow = replacementShortage, survivors, platform } = {}) {
   const entry = ctx.dependencies.omnigent;
   if (!entry?.available || !isManaged(entry, loc.stateDir)) return { stopped: false };
   const from = String(entry.version ?? ''), to = wantedOmnigentVersion(ctx.env);
@@ -428,7 +434,7 @@ async function prepareReplacement(ctx, loc, { diskLow = replacementShortage, sur
     const notice = upgradeNotice({ from, to, reason: 'low-disk', ...(typeof shortage === 'object' ? { free: shortage.free, needed: shortage.needed } : {}) });
     return fail({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details: [notice.hints.en] });
   }
-  return stopHostFor(ctx, loc, { from, to, survivors, refuse: error => fail(error) });
+  return stopHostFor(ctx, loc, { from, to, survivors, ...(platform ? { platform } : {}), refuse: error => fail(error) });
 }
 
 // `repair --update` (or `--rollback`) stopped the plugin's host and then did not replace Omnigent (it was refused, or
@@ -462,7 +468,7 @@ export async function initialize(options = {}) {
     // plugin's own host is stopped first (login and registration stay) and started again below.
     let stopped = false;
     if (options.update === true && !options.dependencies) {
-      const prepared = await prepareReplacement(initial, loc, { diskLow: options.diskLow, survivors: options.survivors });
+      const prepared = await prepareReplacement(initial, loc, { diskLow: options.diskLow, survivors: options.survivors, platform: options.platform });
       if (prepared.refusal) return prepared.refusal;
       stopped = prepared.stopped;
     }
@@ -532,6 +538,10 @@ export async function repair(options = {}) { return initialize({ ...options, ena
  * conversation of the host), the copies are swapped by replace.mjs (an interruption is finished by the next start),
  * the copy put back is checked, and the host is started again. The newer copy is then on hold: nothing installs it
  * again by itself, `repair --update` does. A refusal changes no state of the installation: the answer carries it.
+ * The hold is written BEFORE the copies move (holdForRollback) and taken back by every refusal and failure that
+ * changed nothing: a process that dies in between leaves either the copy that was live (the next start finds nothing to
+ * hold against and goes on as before) or the older release with the hold (the next start leaves it alone), never an
+ * older release that the next start replaces again as if nobody had asked.
  */
 export async function rollback(options = {}) {
   const ctx = await context({ ...options, freshDependencies: true });
@@ -547,12 +557,18 @@ export async function rollback(options = {}) {
       const notice = upgradeNotice({ from, to, back: true, ...upgrade });
       return refuse({ code: 'OMNIGENT_UPGRADE_PENDING', message: notice.hints['zh-TW'], details: [notice.hints.en, ...extra] }, notice.hints);
     };
+    // A replacement that is running or was interrupted comes first: its old copy waits beside the tool folder and is not (yet)
+    // the kept copy, so "there is nothing to go back to" would be the wrong answer while it waits (a copy that could not be kept
+    // is finished by the next start). The notice names the swap that waits, the direction it was going.
+    if (replacementInProgress(loc.stateDir)) {
+      const waiting = replacementJournal(loc.stateDir);
+      return refusePending({ reason: 'replacing', ...(waiting?.from ? { from: String(waiting.from) } : {}), ...(waiting?.to ? { to: String(waiting.to) } : {}) });
+    }
     if (!kept) return refuse({ code: 'ROLLBACK_UNAVAILABLE' });
-    if (replacementInProgress(loc.stateDir)) return refusePending({ reason: 'replacing' });
     let stopped = false;
     // Without a working copy there is no adapter to ask, and nothing of this plugin can be running from it.
     if (live?.available && isManaged(live, loc.stateDir)) {
-      const prepared = await stopHostFor(ctx, loc, { from, to, back: true, survivors: options.survivors,
+      const prepared = await stopHostFor(ctx, loc, { from, to, back: true, survivors: options.survivors, ...(options.platform ? { platform: options.platform } : {}),
         refuse: (error, hints) => ({ refusal: refuse(error, hints) }) });
       if (prepared.refusal) return prepared.refusal;
       stopped = prepared.stopped;
@@ -568,8 +584,28 @@ export async function rollback(options = {}) {
       return refuseAfterStop({ reason: 'in-use', ...(idle.blockers ? { blockers: idle.blockers } : {}),
         ...(idle.blockerCount ? { blockerCount: idle.blockerCount } : {}), ...(idle.known === false ? { known: false } : {}) });
     }
-    const done = await (options.restore || restorePrevious)(loc.stateDir);
-    if (!done.ok) return refuseAfterStop({ reason: 'back-failed', detail: done.detail });
+    // The request comes first (see above), under the release the kept copy is (keptReplacement reads it from the record, or from
+    // the copy itself when the record is lost). A copy that names no release at all gets its request right after the swap, under the
+    // version found there (below); the guard would refuse a copy without metadata anyway.
+    const request = kept.from ? holdForRollback(loc.stateDir, { from: kept.from, to: wanted }) : null;
+    if (request && !request.ok) {
+      request.undo();
+      return refuseAfterStop({ reason: 'back-failed', detail: 'the request could not be recorded; nothing was changed' });
+    }
+    let done;
+    try { done = await (options.restore || restorePrevious)(loc.stateDir); }
+    catch (error) {
+      // Nobody expected this. When no copy was moved it was no request, and the host that was stopped is not left stopped.
+      if (!replacementInProgress(loc.stateDir)) { request?.undo(); await startAgain(ctx.dependencies, true); }
+      throw error;
+    }
+    if (!done.ok) {
+      // Nothing moved: it was no request after all. When the swap did start (the old copy waits beside the tool folder) the
+      // request stays: the next start puts that copy back, or finds the live one good and keeps the old copy again, and a request
+      // that finds nothing to hold against is cleared by the start that sees it.
+      if (!replacementInProgress(loc.stateDir)) request?.undo();
+      return refuseAfterStop({ reason: 'back-failed', detail: done.detail });
+    }
     // The copy that is back is what runs now: look at it afresh, and hold the newer one back until it is asked for.
     const found = await (options.discover || discover)(env, { fresh: true });
     const entry = found?.omnigent;

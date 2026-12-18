@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { saveJSON } from './common.mjs';
-import { inspectToolDir, managedToolDir, previousToolDir, readReceipt } from './upgrade.mjs';
+import { copyVersion, inspectToolDir, managedToolDir, previousToolDir, readReceipt, sameRelease } from './upgrade.mjs';
 
 /**
  * Replacing the plugin's own Omnigent so that no failure, timeout or kill leaves the host without one.
@@ -29,6 +29,10 @@ import { inspectToolDir, managedToolDir, previousToolDir, readReceipt } from './
  * A process that dies between the steps leaves the old copy under its sibling name and a journal;
  * recoverInterrupted (run by every start and repair, under the plugin's operation lock) finishes the
  * job: a live copy that verifies wins and the old one is kept, anything else is replaced by the old one.
+ *
+ * Not every old copy is worth keeping (acceptAside): one of the release that replaced it is no way back to
+ * anything, and one whose metadata is damaged would be refused by the guard once it was back. Such a copy is
+ * deleted, and a copy kept earlier stays exactly as it was, with its own week.
  */
 
 const toolsDir = stateDir => path.join(stateDir, 'uv', 'tools');
@@ -160,7 +164,7 @@ const clearJournal = stateDir => { try { fs.unlinkSync(journalFile(stateDir)); }
 /** Rename the old tool directory aside. Returns { ok, links } or { ok: false, detail } with nothing moved. */
 export function setAside(stateDir, { from, to }) {
   const tool = managedToolDir(stateDir), aside = asideDir(stateDir);
-  if (exists(aside)) return { ok: false, detail: 'an earlier old copy is still waiting to be put back or removed' };
+  if (exists(aside)) return { ok: false, waiting: true, detail: 'an earlier old copy is still waiting to be put back or removed' };
   const links = snapshotLinks(stateDir, tool);
   try {
     saveJSON(journalFile(stateDir), { schema: 1, phase: 'aside', startedAt: new Date().toISOString(), from, to, links });
@@ -199,7 +203,7 @@ export async function putBack(stateDir) {
 export async function dropAside(stateDir) {
   const aside = asideDir(stateDir), discard = discardDir(stateDir);
   await remove(discard);
-  try { if (exists(aside)) fs.renameSync(aside, discard); } catch { return { ok: false }; }
+  try { if (exists(aside)) fs.renameSync(aside, discard); } catch (error) { return { ok: false, detail: `the old copy could not be removed (${error?.code ?? 'error'})` }; }
   clearJournal(stateDir);
   await remove(discard);
   return { ok: true };
@@ -208,36 +212,80 @@ export async function dropAside(stateDir) {
 // ---- the old copy kept as the way back ------------------------------------------------------------
 
 /**
+ * What the copy beside the tool directory is and what replaced it: { was, by, rollback, links, journal }. The journal
+ * says, in the direction of the swap that was started (from the copy that was live to the copy that goes live): for a
+ * replacement the aside copy is `from`, for a way back (`rollback: true`, see restorePrevious) it is `to`. The copy
+ * itself is the witness the journal is checked against, so a journal that was written the other way round (or is blank)
+ * cannot give the kept copy the record of the copy that replaced it.
+ */
+function asideFacts(stateDir) {
+  const journal = readJournal(stateDir);
+  const rollback = journal?.rollback === true;
+  let was = String((rollback ? journal?.to : journal?.from) ?? ''), by = String((rollback ? journal?.from : journal?.to) ?? '');
+  const own = copyVersion(asideDir(stateDir));
+  if (own && !sameRelease(own, was) && sameRelease(own, by)) [was, by] = [by, was];
+  else if (own && !was) was = own;
+  return { was, by, rollback, links: Array.isArray(journal?.links) ? journal.links : [], journal };
+}
+
+/**
  * The new copy is verified, and the old one is kept: renamed (no copy, no extra space) from beside the tool
  * directory to `omnigent.previous`, with a record of what it was and where its launcher links pointed.
  * It stays until releasePrevious (a host connected from the new copy), KEPT_MAX_AGE_MS, or the next accepted
- * replacement, which takes the place of the one it replaced. `{ ok: false }` leaves the old copy where it is
+ * replacement, which takes the place of the one it replaced. `{ ok: false, detail }` leaves the old copy where it is
  * (still set aside, journal intact): the next start's recovery finds the live copy verified and does this again.
  */
 export async function keepAside(stateDir, { now = Date.now } = {}) {
   const aside = asideDir(stateDir), previous = previousToolDir(stateDir), discard = discardDir(stateDir);
-  if (!exists(aside)) return { ok: false };
-  const journal = readJournal(stateDir);
+  if (!exists(aside)) return { ok: false, detail: 'there is no old copy to keep' };
+  const facts = asideFacts(stateDir);
+  // A way back that was interrupted and is undone by recovery is the same kept copy as before: it keeps its own week.
+  const keptAt = facts.rollback && Number.isFinite(Date.parse(facts.journal?.keptAt)) ? facts.journal.keptAt : new Date(now()).toISOString();
   await remove(discard);
   try {
     if (exists(previous)) fs.renameSync(previous, discard);
-    saveJSON(previousFile(stateDir), { schema: 1, keptAt: new Date(now()).toISOString(), from: String(journal?.from ?? ''), to: String(journal?.to ?? ''),
-      links: Array.isArray(journal?.links) ? journal.links : [] });
+    saveJSON(previousFile(stateDir), { schema: 1, keptAt, from: facts.was, to: facts.by, links: facts.links });
     fs.renameSync(aside, previous);
-  } catch { return { ok: false }; }
+  } catch (error) { return { ok: false, detail: `the old copy could not be kept as the way back (${error?.code ?? 'error'})` }; }
   clearJournal(stateDir);
   await remove(discard);
   return { ok: true };
 }
 
-/** The old copy kept as the way back: `{ from, to, keptAt }` (the version it is, the version that replaced it, epoch ms), or null. */
+/**
+ * The new copy is verified: decide what becomes of the old one beside the tool directory.
+ *   a replacement of a copy by the same release (an explicit `repair --update` that installs what is installed, or
+ *   the repair of a damaged copy) or a copy whose metadata is damaged: deleted. It is no way back to anything: the same
+ *   release, or a copy the guard would refuse once it was back. It must not take the place of an older copy that is one,
+ *   which stays as it is, with its record and its own week.
+ *   anything else, and always the copy of a way back that recovery undoes: kept (keepAside).
+ * { ok: true, kept: true } | { ok: true, kept: false, why: 'same-release' | 'damaged' } | { ok: false, detail }
+ */
+export async function acceptAside(stateDir, { now = Date.now } = {}) {
+  if (!exists(asideDir(stateDir))) return { ok: false, detail: 'there is no old copy to keep' };
+  const facts = asideFacts(stateDir);
+  const why = facts.rollback ? null : sameRelease(facts.was, facts.by) ? 'same-release' : inspectToolDir(asideDir(stateDir)).damage ? 'damaged' : null;
+  if (why) {
+    const dropped = await dropAside(stateDir);
+    return dropped.ok ? { ok: true, kept: false, why } : { ok: false, detail: dropped.detail };
+  }
+  const kept = await keepAside(stateDir, { now });
+  return kept.ok ? { ok: true, kept: true } : kept;
+}
+
+/**
+ * The old copy kept as the way back: `{ from, to, keptAt }` (the version it is, the version that replaced it, epoch ms), or null.
+ * A record that is lost or blank is made up from the folders: the kept copy says which release it is, and what replaced it is
+ * the copy that is live now.
+ */
 export function keptReplacement(stateDir) {
   if (!exists(previousToolDir(stateDir))) return null;
   let record = null;
   try { record = JSON.parse(fs.readFileSync(previousFile(stateDir), 'utf8')); } catch { /* the folder alone is enough */ }
   let keptAt = Date.parse(record?.keptAt);
   if (!Number.isFinite(keptAt)) { try { keptAt = fs.statSync(previousToolDir(stateDir)).ctimeMs; } catch { keptAt = 0; } }
-  return { from: typeof record?.from === 'string' ? record.from : '', to: typeof record?.to === 'string' ? record.to : '', keptAt };
+  const named = value => typeof value === 'string' && value ? value : '';
+  return { from: named(record?.from) || copyVersion(previousToolDir(stateDir)), to: named(record?.to) || copyVersion(managedToolDir(stateDir)), keptAt };
 }
 
 /** A host has connected from the new copy once (or the kept copy is too old to matter): delete the kept old copy. */
@@ -264,7 +312,10 @@ export async function restorePrevious(stateDir) {
   let links = [];
   try { const stored = JSON.parse(fs.readFileSync(previousFile(stateDir), 'utf8'))?.links; if (Array.isArray(stored)) links = stored; } catch { /* the launchers are rebuilt from the copy */ }
   try {
-    saveJSON(journalFile(stateDir), { schema: 1, phase: 'installing', startedAt: new Date().toISOString(), from: kept.to, to: kept.from, links });
+    // from -> to is the direction of this swap (what is live now, what goes live); `rollback` says the copy that is set aside
+    // is the kept one, so that recovery, finding the live copy still good, keeps it again under its own record (keepAside).
+    saveJSON(journalFile(stateDir), { schema: 1, phase: 'installing', startedAt: new Date().toISOString(), from: kept.to, to: kept.from, rollback: true,
+      ...(kept.keptAt > 0 ? { keptAt: new Date(kept.keptAt).toISOString() } : {}), links });
     fs.renameSync(previousToolDir(stateDir), asideDir(stateDir));
   } catch (error) {
     clearJournal(stateDir);
@@ -283,7 +334,7 @@ export const RETRY_AFTER_MS = Object.freeze({ 'download-failed': 10 * 60_000, 'v
 const KEYS = ['state', 'from', 'to', 'reason', 'detail', 'damage'];
 const NUMBERS = ['free', 'needed', 'blockerCount'];
 
-/** Remember why the Omnigent upgrade is pending (the installer's `upgrade` object, whitelisted). */
+/** Remember why the Omnigent upgrade is pending (the installer's `upgrade` object, whitelisted). True when it was written. */
 export function writeAttempt(stateDir, upgrade, now = Date.now) {
   const kept = Object.fromEntries([
     ...KEYS.filter(key => typeof upgrade?.[key] === 'string').map(key => [key, upgrade[key].slice(0, 300)]),
@@ -292,7 +343,7 @@ export function writeAttempt(stateDir, upgrade, now = Date.now) {
     ...(Array.isArray(upgrade?.blockers) ? [['blockers', upgrade.blockers.slice(0, 8).filter(item => Number.isInteger(item?.pid) && typeof item.program === 'string')
       .map(item => ({ pid: item.pid, program: item.program.slice(0, 120), ...(item.host ? { host: true } : {}) }))]] : []),
   ]);
-  try { saveJSON(attemptFile(stateDir), { schema: 1, at: new Date(now()).toISOString(), upgrade: kept }); } catch { /* status just lacks the reason */ }
+  try { saveJSON(attemptFile(stateDir), { schema: 1, at: new Date(now()).toISOString(), upgrade: kept }); return true; } catch { return false; /* status just lacks the reason */ }
 }
 
 /** The recorded upgrade { ...upgrade, at } or null. A missing, malformed or foreign file is no record. */
@@ -318,6 +369,22 @@ export function recentFailure(stateDir, { from, to }, now = Date.now) {
   if (HELD_REASONS.includes(record.reason)) return record;
   const wait = RETRY_AFTER_MS[record.reason];
   return wait && now() - record.at >= 0 && now() - record.at < wait ? record : null;
+}
+
+/**
+ * `pi-omnigent repair --rollback` records what it is about to do BEFORE the copies move: the release it goes back to, held
+ * back from the pin (`rollback-requested`). A process that dies after the swap and before this record was written used to
+ * leave the older release live with nothing to hold it, and the next start installed the newer one again as if the person
+ * had never asked. Written first, it is stale and harmless when the swap never happened (the live copy is at the pin: the
+ * start that finds no drift clears it), and it is what keeps the older release when the swap did.
+ * `{ ok, undo }`: ok is false when the record could not be written (nothing must move then); undo puts back the record
+ * there was (a refusal or a failure that changed nothing is not a request).
+ */
+export function holdForRollback(stateDir, { from, to }, now = Date.now) {
+  const earlier = readAttempt(stateDir);
+  const written = writeAttempt(stateDir, { state: 'pending', from, to, reason: 'rollback-requested' }, now);
+  const undo = () => { if (earlier) writeAttempt(stateDir, earlier, () => earlier.at); else clearAttempt(stateDir); };
+  return { ok: written && recentFailure(stateDir, { from, to }, now)?.reason === 'rollback-requested', undo };
 }
 
 // ---- uv's own lock ------------------------------------------------------------------------------
@@ -382,18 +449,20 @@ async function waitToolLock({ stateDir, run, env, flock, timeoutMs, intervalMs =
  *   { ok: true, swap }                a handle ({ keep, commit, rollback }: keep the old copy as the way back, drop it,
  *                                     or put it back) when the managed copy was set aside;
  *   { ok: true, swap: null }          when there is no managed copy to protect (the plain forced install runs);
- *   { ok: false, reason, ... }        download-failed, in-use or rolled-back (could not set aside); nothing changed.
+ *   { ok: false, reason, ... }        copy-waiting (an earlier old copy still waits beside the tool directory: nothing is downloaded),
+ *                                     download-failed, in-use or rolled-back (could not set aside); nothing changed.
  */
 export async function startReplacement({ stateDir, run, uv, env, pinned, from, constraints, inUse, timeoutMs }) {
   if (!inspectToolDir(managedToolDir(stateDir)).managed) return { ok: true, swap: null };
+  if (replacementInProgress(stateDir)) return { ok: false, reason: 'copy-waiting', detail: 'an earlier old copy is still waiting to be put back or removed' };
   const warm = await warmCache({ run, uv, env, stateDir, pinned, constraints, timeoutMs });
   if (!warm.ok) return { ok: false, reason: 'download-failed', detail: warm.detail };
   // A host or a command may have started while the packages were downloading.
   const busy = typeof inUse === 'function' ? await inUse(managedToolDir(stateDir), { run }) : { inUse: false };
   if (busy.inUse) return { ok: false, reason: 'in-use', blockers: busy.blockers, blockerCount: busy.blockerCount, known: busy.known };
   const aside = setAside(stateDir, { from, to: pinned });
-  if (!aside.ok) return { ok: false, reason: 'rolled-back', detail: aside.detail };
-  return { ok: true, swap: { commit: () => dropAside(stateDir), keep: () => keepAside(stateDir), rollback: () => putBack(stateDir) } };
+  if (!aside.ok) return { ok: false, reason: aside.waiting ? 'copy-waiting' : 'rolled-back', detail: aside.detail };
+  return { ok: true, swap: { commit: () => dropAside(stateDir), keep: () => acceptAside(stateDir), rollback: () => putBack(stateDir) } };
 }
 
 /** Delete scratch folders of warm-ups that never finished. */
@@ -411,8 +480,9 @@ async function sweepScratch(stateDir) {
  *   - anything else (nothing there, half installed, fails the guard): the old copy is put back.
  * An interrupted replacement is not a failed one, so it leaves no record that would hold back the next try:
  * the start that finds it goes on and replaces again if nothing stands in the way.
- * Returns { state }: none, committed, restored, busy (uv still working, or no way to tell: `unknown`) or
- * failed (the old copy could not be put back).
+ * Returns { state }: none, committed (`kept: false` with a `detail` when the old copy could not be kept as the way back and
+ * still waits beside the tool directory; without them the old copy was kept, or was no way back and was dropped), restored,
+ * busy (uv still working, or no way to tell: `unknown`) or failed (the old copy could not be put back).
  */
 export async function recoverInterrupted({ stateDir, run, verifyLive, env, flock, lockWaitMs = 180_000, sleep, now = Date.now }) {
   await remove(discardDir(stateDir));
@@ -432,7 +502,13 @@ export async function recoverInterrupted({ stateDir, run, verifyLive, env, flock
   }
   let live = false;
   if (inspectToolDir(managedToolDir(stateDir)).present) { try { live = await verifyLive() === true; } catch { live = false; } }
-  if (live) { await keepAside(stateDir, { now }); await sweepScratch(stateDir); return { state: 'committed' }; }
+  if (live) {
+    const accepted = await acceptAside(stateDir, { now });
+    await sweepScratch(stateDir);
+    // The live copy is what runs either way. When the old copy could not be kept it stays beside the tool directory, with its
+    // journal, and the next start does this again; the answer says so, so that nobody takes the way back for granted.
+    return accepted.ok ? { state: 'committed' } : { state: 'committed', kept: false, detail: accepted.detail };
+  }
   const back = await putBack(stateDir);
   await sweepScratch(stateDir);
   return back.ok ? { state: 'restored' } : { state: 'failed', detail: back.detail };
