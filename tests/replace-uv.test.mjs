@@ -19,7 +19,7 @@ import { fakeOmnigent, lockText, startIndex } from './helpers/fake-index.mjs';
 import { UV, asideDir, guardReal, installerEnv, receiptVersion, runningVersion, toolDir, unavailable, uvEnv, uvVersion } from './helpers/real-uv.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const OLD = '0.16.0', NEW = '0.23.0';
+const OLD = '0.16.0', NEW = '0.23.0', LATER = '0.24.0';
 const skipReason = await unavailable();
 if (skipReason) {
   console.log(`SKIP tests/replace-uv.test.mjs: ${skipReason}. Set PI_TEST_UV to a uv 0.12.10 binary to run the replacement tests against the real uv.`);
@@ -37,10 +37,10 @@ async function makeLab(t, { padding = 0, installOld = true, broken = null } = {}
   const state = path.join(root, 'state'), home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(state, { recursive: true });
-  const [dependency, oldWheel] = fakeOmnigent(OLD), [, newWheel] = fakeOmnigent(NEW, { padding, broken });
-  const index = await startIndex([dependency, oldWheel, newWheel]);
+  const [dependency, oldWheel] = fakeOmnigent(OLD), [, newWheel] = fakeOmnigent(NEW, { padding, broken }), [, laterWheel] = fakeOmnigent(LATER);
+  const index = await startIndex([dependency, oldWheel, newWheel, laterWheel]);
   const env = { ...uvEnv({ state, home, indexUrl: index.url }), PI_OMNIGENT_BIN: path.join(state, 'bin', 'omnigent') };
-  const lab = { root, state, home, index, env, dependency, oldWheel, newWheel, wheels: [dependency, newWheel], trace: [] };
+  const lab = { root, state, home, index, env, dependency, oldWheel, newWheel, laterWheel, wheels: [dependency, newWheel], trace: [] };
   lab.version = () => runningVersion(state, env);
   lab.tools = () => fs.readdirSync(path.join(state, 'uv', 'tools')).filter(name => name.startsWith('omnigent')).sort();
   // The plugin's own uv call, recorded with how many requests the index saw during it.
@@ -239,10 +239,13 @@ real('killed in the middle of the install, with uv: the next start puts the old 
   assert.equal(fs.existsSync(path.join(lab.state, 'replace', 'attempt.json')), false, 'no six-hour wait was recorded');
   await assertRunning(lab, NEW, 'recovered and replaced', { kept: OLD });
 
-  // and a deliberate update afterwards works, and the copy it replaces is the one kept now
+  // and a deliberate update afterwards works. It reinstalls the release that is installed, so the copy it replaces is no way back to
+  // anything: it is dropped, and the older copy that is kept stays as it was, with its own record.
+  const recorded = fs.readFileSync(path.join(lab.state, 'replace', 'previous.json'), 'utf8');
   const again = await installDependencies(lab.options({ update: true }));
   assert.equal(again.ok, true, JSON.stringify(again.issues));
-  await assertRunning(lab, NEW, 'updated after the recovery', { kept: NEW });
+  await assertRunning(lab, NEW, 'updated after the recovery', { kept: OLD });
+  assert.equal(fs.readFileSync(path.join(lab.state, 'replace', 'previous.json'), 'utf8'), recorded, 'the record of the kept copy is untouched');
 });
 
 real('killed while uv goes on by itself: the next start waits for it, then keeps the new Omnigent if it passes', async t => {
@@ -325,11 +328,33 @@ real('uv replaces a copy while an older one is kept in its tools folder, and the
   const lab = await makeLab(t);
   assert.equal((await installDependencies(lab.options())).ok, true);
   await assertRunning(lab, NEW, 'first replacement', { kept: OLD });
+  // A newer release (the pin moved on): the copy that is replaced now is the one kept, and the older one it displaces is deleted.
+  const again = await installDependencies(lab.options({ update: true, env: { ...lab.env, PI_OMNIGENT_VERSION: LATER } }));
+  assert.equal(again.ok, true, JSON.stringify(again.issues));
+  assert.deepEqual(again.upgrade, { state: 'applied', from: NEW, to: LATER });
+  await assertRunning(lab, LATER, 'second replacement: the copy it replaced is the one kept', { kept: NEW });
+  assert.deepEqual([keptReplacement(lab.state).from, keptReplacement(lab.state).to], [NEW, LATER]);
+  assert.deepEqual(await releasePrevious(lab.state), { ok: true, released: true });
+  await assertRunning(lab, LATER, 'released');
+});
+
+real('an explicit update at the installed release reinstalls it, drops the copy it replaced, and leaves the older kept copy and its record as they were', async t => {
+  const lab = await makeLab(t);
+  assert.equal((await installDependencies(lab.options())).ok, true);
+  await assertRunning(lab, NEW, 'first replacement', { kept: OLD });
+  const recorded = fs.readFileSync(path.join(lab.state, 'replace', 'previous.json'), 'utf8');
+  const keptBefore = keptReplacement(lab.state);
+  assert.deepEqual([keptBefore.from, keptBefore.to], [OLD, NEW]);
   const again = await installDependencies(lab.options({ update: true }));
   assert.equal(again.ok, true, JSON.stringify(again.issues));
-  await assertRunning(lab, NEW, 'second replacement: the copy it replaced is the one kept', { kept: NEW });
-  assert.deepEqual(await releasePrevious(lab.state), { ok: true, released: true });
-  await assertRunning(lab, NEW, 'released');
+  assert.deepEqual(again.warnings ?? [], [], 'nothing to warn about: the copy that was replaced is no way back and is simply deleted');
+  await assertRunning(lab, NEW, 'reinstalled', { kept: OLD });
+  assert.equal(fs.readFileSync(path.join(lab.state, 'replace', 'previous.json'), 'utf8'), recorded, 'the record of the kept copy is byte for byte what it was');
+  assert.deepEqual(keptReplacement(lab.state), keptBefore);
+  // and the way back is still the older release, and it runs: a reinstall did not take its place
+  assert.deepEqual(await restorePrevious(lab.state), { ok: true });
+  await assertRunning(lab, OLD, 'went back');
+  assert.equal(keptReplacement(lab.state), null);
 });
 
 real('a new copy that installs but cannot import what the host runs is not accepted, judged by the real interpreter', async t => {
