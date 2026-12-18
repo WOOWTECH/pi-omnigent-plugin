@@ -58,7 +58,9 @@ test('adapter timeout kills a process that ignores SIGTERM before releasing the 
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const pidFile = path.join(root, 'pid');
   const code = "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); process.on('SIGTERM',()=>{}); setInterval(()=>{},1000);";
-  await assert.rejects(runJSON(process.execPath, ['-e', code, pidFile], {}, { timeout: 300, killGraceMs: 100 }), { code: 'ETIMEDOUT' });
+  // The child must have started and written its pid before the timeout ends it: 300 ms was not always enough for a new node process
+  // while the other test files of a full run were busy (the pid file was missing and the test read it too early).
+  await assert.rejects(runJSON(process.execPath, ['-e', code, pidFile], {}, { timeout: 2000, killGraceMs: 100 }), { code: 'ETIMEDOUT' });
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
