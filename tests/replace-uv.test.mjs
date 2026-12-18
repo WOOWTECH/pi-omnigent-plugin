@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { installDependencies, runCommand } from '../src/installer.mjs';
 import { keptReplacement, releasePrevious, restorePrevious } from '../src/replace.mjs';
 import { fakeOmnigent, lockText, startIndex } from './helpers/fake-index.mjs';
-import { UV, asideDir, guardReal, installerEnv, receiptVersion, runningVersion, toolDir, unavailable, uvEnv, uvVersion } from './helpers/real-uv.mjs';
+import { UV, asideDir, guardReal, holdsOmnigent, installerEnv, receiptVersion, runningVersion, toolDir, unavailable, uvEnv, uvVersion } from './helpers/real-uv.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OLD = '0.16.0', NEW = '0.23.0', LATER = '0.24.0';
@@ -124,6 +124,9 @@ for (const locked of [false, true]) {
 
 real('with no Omnigent installed yet, the plain install runs as before: no fetch step, no aside copy', async t => {
   const lab = await makeLab(t, { installOld: false });
+  // "No Omnigent yet" holds only when nothing on the lab's PATH is one: the plugin would otherwise find that one and install nothing (the
+  // CI step puts the SDK's venv on the runner's PATH), and the lab's guard would then look for it in the lab's empty tool folder.
+  assert.deepEqual(lab.env.PATH.split(path.delimiter).filter(holdsOmnigent), [], 'a folder on the lab\'s PATH holds an omnigent: the plugin would find it instead of installing its own');
   const result = await installDependencies(lab.options());
   assert.equal(result.ok, true, JSON.stringify(result.issues));
   assert.deepEqual(result.installed, ['omnigent']);

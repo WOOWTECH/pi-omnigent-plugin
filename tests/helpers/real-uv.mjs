@@ -14,6 +14,11 @@ export const asideDir = state => path.join(state, 'uv', 'tools', 'omnigent.aside
 // (and the system folders), so that uv finds the same interpreter there without the test's whole PATH.
 let pythonFolder = '';
 
+/** Whether the plugin's discovery would find an Omnigent in this folder (an executable file called omnigent, as installer.mjs looks). */
+export const holdsOmnigent = folder => {
+  try { const file = path.join(folder, 'omnigent'); fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; }
+};
+
 /** The variables that point uv at the plugin's own folders and at the fake index, and nowhere else. */
 export function uvEnv({ state, home, indexUrl, extra = {} }) {
   return {
@@ -35,12 +40,16 @@ export async function unavailable() {
   if (!UV) return 'PI_TEST_UV is not set';
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-omnigent-uv-probe-'));
   try {
-    // The test's own PATH finds the Python (a CI runner keeps its 3.12 outside the system folders).
-    const env = { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: scratch, UV_CACHE_DIR: path.join(scratch, 'cache'), UV_PYTHON_DOWNLOADS: 'never', UV_NO_CONFIG: '1' };
+    // The test's own PATH finds the Python (a CI runner keeps its 3.12 outside the system folders), but not in a folder that holds an
+    // Omnigent: the lab's PATH gets the folder of what is found, and the plugin would then find that Omnigent in the lab, install
+    // nothing and judge it with the lab's guard. The CI step puts the SDK's venv (its python and its omnigent) first on PATH, so
+    // uv answered with the SDK's python and the test "with no Omnigent installed yet" had one.
+    const search = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(path.delimiter).filter(folder => folder && !holdsOmnigent(folder)).join(path.delimiter);
+    const env = { PATH: search, HOME: scratch, UV_CACHE_DIR: path.join(scratch, 'cache'), UV_PYTHON_DOWNLOADS: 'never', UV_NO_CONFIG: '1' };
     const version = await runCommand(UV, ['--version'], { env, timeoutMs: 20_000 });
     if (version.code !== 0) return `PI_TEST_UV (${UV}) does not run`;
     const python = await runCommand(UV, ['python', 'find', '3.12'], { env, timeoutMs: 20_000 });
-    if (python.code !== 0) return 'no Python 3.12 for uv to use (uv python find 3.12 fails)';
+    if (python.code !== 0) return 'no Python 3.12 for uv to use (uv python find 3.12 fails; folders that hold an omnigent are left out of the search)';
     pythonFolder = path.dirname(python.stdout.trim().split('\n').at(-1) ?? '');
     return null;
   } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
