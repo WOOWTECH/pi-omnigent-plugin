@@ -3996,7 +3996,7 @@ index 0000000..b082232
 +});
 +test("a successful selected Pi chat reports operation success without claiming every engine is ready", async () => {
 +  const f = fixture();
-+  const proof = { ok: true, reply: "OMNIGENT_CONNECTION_OK", cleanup: "stopped", model: "omnigent/deepseek/deepseek-v4.1-flash",
++  const proof = { ok: true, reply: "OMNIGENT_CONNECTION_OK", cleanup: "stopped", model: "omnigent/gateway/model-a",
 +    server: "https://omni.example", hostId: "own-host" };
 +  f.current.engines.pi = { available: true, version: "1.4.0", configured: true };
 +  f.current.verification.pi = proof;
@@ -4009,7 +4009,7 @@ index 0000000..b082232
 +});
 +test("a failed selected model reports its safe error code and never reuses a prior receipt", async () => {
 +  const f = fixture();
-+  const failed = { ok: false, cleanup: "stopped", model: "omnigent/apporo/gpt-5.6-sol", reason: "RUNTIMEERROR" };
++  const failed = { ok: false, cleanup: "stopped", model: "omnigent/gateway/model-b", reason: "RUNTIMEERROR" };
 +  f.plugin.runtime.verify = async () => ({ ok: false, phase: "needs-verification", verification: { pi: failed } });
 +  const result = await f.bridge.act({ action: "verify", engine: "pi", model: failed.model });
 +  assert.deepEqual(result.operation, { ok: false, code: "RUNTIMEERROR" });
