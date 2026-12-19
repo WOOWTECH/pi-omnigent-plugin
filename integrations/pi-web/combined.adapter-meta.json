@@ -5,7 +5,7 @@
   "piWebVersion": "0.10.0",
   "paseo": {
     "packageName": "@woowtech/pi-paseo",
-    "packageVersion": "0.1.29-antigravity.0",
+    "packageVersion": "0.1.30-antigravity.0",
     "adapterPatchSha256": "da598b6dd52912b4bdf7c92bd594446980f330edf4c261bef677df6aed4748e9"
   },
   "omnigent": {
@@ -15,8 +15,8 @@
   },
   "patchSha256": "773df5e6b0a3f1a857a4e198bd548dfbfd9fee57bee0b1e216f956773404e963",
   "draftProvenance": {
-    "sourceCommit": "cd886928263d9065f2d31de3f5a4c3789eb1b0fa",
-    "archiveSha256": "db8fb473cd7fa2496f6900102d7e8ff116afc5ded92253db50a4f6aa0747c0f9",
+    "sourceCommit": "f56248ce5637814e2fab9a7df3a916712fc65747",
+    "archiveSha256": "1e51eb68132b7cbf063b71e3ee8df5c5616f4584b3c9e33bdbca42c8ce6b5f4b",
     "runtimeVersion": "0.18.1",
     "runtimeRevision": "0.18.1-r1-0eab31a359a7",
     "runtimeLockSha256": "0eab31a359a7707f1162d2a328371876ba89346b39c1cc20c25e0c898d529c6a",
