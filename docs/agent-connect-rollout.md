@@ -10,15 +10,13 @@ Omnigent **0.3.42** is pinned exactly to Agent Connect `@woowtech/pi-paseo` **0.
 
 ## Paired 0.17.5-r4 / Next.js 16.4.6 candidate (2026-11-26)
 
-The Omnigent candidate is **0.3.42-rc.5**, pinned exactly to Agent Connect `@woowtech/pi-paseo` **0.1.27-rc.5**. Source commit: `867d9065f609aa5e32d88f2d55cf07c5d3fadc3e`; archive `artifacts/woowtech-pi-paseo-0.1.27-rc.5.tgz`, SHA-256 `581d5468020344dc93728da862118a4f8258a1a9a610ca16336e865345dceaa5`; adapter patch SHA-256 `aefb39dd6c378571ea8146bfa27fa153609da7460bc7198c3cfeb471ce02bcd6`. Paseo runtime remains 0.17.5-r4, source `8664f2c3f8f5`, payload marker `a7full5`.
+The Omnigent candidate is **0.3.42-rc.5**, pinned exactly to Agent Connect `@woowtech/pi-paseo` **0.1.27-rc.5**. Source commit: `867d9065f609aa5e32d88f2d55cf07c5d3fadc3e`; archive `woowtech-pi-paseo-0.1.27-rc.5.tgz`, SHA-256 `581d5468020344dc93728da862118a4f8258a1a9a610ca16336e865345dceaa5`; adapter patch SHA-256 `aefb39dd6c378571ea8146bfa27fa153609da7460bc7198c3cfeb471ce02bcd6`. Paseo runtime remains 0.17.5-r4, source `8664f2c3f8f5`, payload marker `a7full5`.
 
-The combined Pi Web dependency graph pins both `next` and `eslint-config-next` to **16.4.6**. The combined patch SHA-256 is `5bbbd15bf9b0734bb4964c79dd620ecbc3e0ccda26af3cec2cb6a488d8eba7aa`; the Omnigent contributor patch remains unchanged. Selected tests and typecheck passed, and the production build exited 0. Full command output and exit code are in `packaging/logs/next-build.log` and `packaging/logs/next-build.exit`.
-
-Previous rc4 build-gate record: [`packaging/logs/rc4-securityfatal.note.md`](../packaging/logs/rc4-securityfatal.note.md). Its original stderr was emitted to the tool stream and was not saved to a logfile.
+The combined Pi Web dependency graph pins both `next` and `eslint-config-next` to **16.4.6**. The combined patch SHA-256 is `5bbbd15bf9b0734bb4964c79dd620ecbc3e0ccda26af3cec2cb6a488d8eba7aa`; the Omnigent contributor patch remains unchanged. Selected tests and typecheck passed, and the production build exited 0.
 
 ## Paired 0.17.5-r4 candidate (2026-11-26)
 
-The phone-selected Omnigent source candidate is **0.3.42-rc.4**, pinned exactly to `@woowtech/pi-paseo` **0.1.27-rc.4**. Agent Connect source commit: `a895f725aad645e7594c8405aac17aca409b3558`; archive: `artifacts/woowtech-pi-paseo-0.1.27-rc.4.tgz`, SHA-256 `3fe3f9e7bad463c6a007703a8db67c2de320b061e93ba7bc79339cae68fe937b`. Its adapter patch digest remains `29b0de5a1ab00518e8a99f3449ae5b8f0d2fa6ec621cd6105edbeb15a6ce3331`. Paired runtime: Paseo 0.17.5-r4, source `8664f2c3f8f5`, payload marker `a7full5`. This remains an unpublished candidate.
+The phone-selected Omnigent source candidate is **0.3.42-rc.4**, pinned exactly to `@woowtech/pi-paseo` **0.1.27-rc.4**. Agent Connect source commit: `a895f725aad645e7594c8405aac17aca409b3558`; archive: `woowtech-pi-paseo-0.1.27-rc.4.tgz`, SHA-256 `3fe3f9e7bad463c6a007703a8db67c2de320b061e93ba7bc79339cae68fe937b`. Its adapter patch digest remains `29b0de5a1ab00518e8a99f3449ae5b8f0d2fa6ec621cd6105edbeb15a6ce3331`. Paired runtime: Paseo 0.17.5-r4, source `8664f2c3f8f5`, payload marker `a7full5`. This remains an unpublished candidate.
 
 The Omnigent combined adapter patch remains byte-identical at SHA-256 `13775483ce327a544b2604f4205db11ec0eec516e0765c44bebf72a133503dbb`; exact contributor versions and archive identity are enforced by manifest and tests.
 
@@ -60,10 +58,10 @@ After source/API/UI tests, compile the combined tree and run its existing packed
 | Ubuntu / Linux | `WOOWTECH/Woow_native_os_pi_agent`: `lib/pins.sh`, `install.sh` | Omnigent 0.3.32; Paseo 0.1.15 |
 | macOS arm64 / Intel | Same native repository and pins; prebuilt Pi Web artifacts and signed pkg assembly | Same |
 | Windows | Native repository currently documents **WSL2 using the Linux path**, with pending platform verification | Same shared pins; no claim of a native Win32 installer |
-| k3s | `Woow_k3s_pi_agent_package`, authoritative copy on an internal Git server: `Dockerfile` | Omnigent 0.3.31; Paseo 0.1.15 |
+| k3s | `WOOWTECH/Woow_k3s_pi_agent_package`: `Dockerfile` | Omnigent 0.3.31; Paseo 0.1.15 |
 | Home Assistant add-on | `WOOWTECH/Woow_ha_pi_agent_add_on`: the add-on image build and plugin payload pins | Update in the coordinated add-on change; test Supervisor ingress separately |
 
-The k3s GitHub repository is a **one-way mirror**, per its README. Make source changes in the authoritative repository on the internal Git server, not in the mirror. Its `paas/` subtree is also a read-only mirror. PaaS derivative image/chart changes belong to their own authoritative internal repositories after an accepted upstream image digest exists.
+PaaS derivative image and chart changes are made after an accepted upstream image digest exists.
 
 Current native pins to replace together are `PIN_OMNIGENT_PLUGIN_VERSION`, `PIN_OMNIGENT_PLUGIN_SHA256`, `PIN_OMNIGENT_UI_SHA256`, `PIN_PASEO_PLUGIN_VERSION`, and `PIN_PASEO_PLUGIN_SHA256`. Current k3s arguments are `PI_OMNIGENT_VERSION`, `PI_OMNIGENT_SHA256`, `PI_OMNIGENT_UI_SHA256`, `PI_PASEO_VERSION`, and `PI_PASEO_SHA256`. Both currently pin the combined patch digest `b204fcae4f33d841810a212b71ab757d2d2956fb6e431e2ea7997980c469ef19`.
 
@@ -73,7 +71,7 @@ Native Omnigent patch scripts also gate versions: `rootfs/bin/omnigent-plugin-{m
 
 1. Review both plugin source changes. Run local combined verification against the actual candidate checkout and packed artifacts.
 2. Publish the reviewed Agent Connect contributor, then publish the Omnigent combined package after the cross-repository build and browser gates pass. Record release artifact hashes from the actual bytes.
-3. Update the authoritative native/k3s/HA source pins together with their compatibility guards. Rebuild prebuilt Pi Web trees, OS installers and container images; old artifacts contain old settings UI even with updated runtime packages.
+3. Update the native/k3s/HA source pins together with their compatibility guards. Rebuild prebuilt Pi Web trees, OS installers and container images; old artifacts contain old settings UI even with updated runtime packages.
 4. Validate fresh installs and upgrades on Linux, macOS arm64 and Intel, Windows WSL2, k3s, and HA ingress. Check existing Paseo identity/name/state preservation, target persistence, explicit restart before a changed target becomes active, and that each pairing link goes only to the selected target. Check both desktop and phone settings scrolling.
 5. Promote only accepted platform artifacts and retain the previous artifact digests for rollback. Real relay pairing and reconnection for each Agent Connect target need a separate endpoint acceptance run; local UI tests do not establish external service connectivity.
 

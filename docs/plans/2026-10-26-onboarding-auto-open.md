@@ -11,7 +11,7 @@
 - User-authorized test boundaries: the adapter's read-only onboarding API and actual browser navigation/setup UI. Race tests delay the HTTP response, not internal React state.
 - Base plugin main `7be342058bd8be5f7e9e079fa05ae59199063a94`; v0.3.16 was published at 2026-10-26T11:22:33Z; this follow-up uses v0.3.17 and preserves that release.
 - Modify `integrations/pi-web` patch payloads/metadata, their documentation and CI coverage. Do not change common runtime, HA rootfs or fleet instances.
-- Hegel owns the separate HA0.12 compiled UI integration. Parent reviews/merges the normal plugin PR. Root/PaaS pins remain held until the final public plugin exists.
+- The HA0.12 compiled UI integration is separate HA work. The normal plugin PR goes through review and merge on its own. Downstream image and PaaS pins remain held until the final public plugin exists.
 
 ## 1. Reproduce at the browser boundary
 
@@ -23,7 +23,7 @@ Add `app/api/omnigent/onboarding/route.ts`, `lib/omnigent-onboarding.ts` and bou
 
 ## 3. Adopt only on an untouched home visit
 
-Add an AppShell hook/controller within the adapter. Open a single 30-second window on plain home with no query/hash or explicit settings view. Preserve selected sessions, explicit cwd/query navigation, tab memory, workspace memory and existing drafts. Capture interactions and recheck all guards after the delayed response/catalog lookup. Adopt the saved ID through the existing selection path; never infer from list order or create a new conversation. Retry a missing saved ID after one second, up to 30 attempts, with no overlapping requests. Abort/unmount/cancel must not restart that window. A head script captures prehydration interaction; wheel/touch, terminal tabs and draft images also suppress adoption. Root seed creates onboarding before the web server; generic background boot can prepare downloads first. Work beyond 30 seconds needs a new untouched visit or explicit setup selection.
+Add an AppShell hook/controller within the adapter. Open a single 30-second window on plain home with no query/hash or explicit settings view. Preserve selected sessions, explicit cwd/query navigation, tab memory, workspace memory and existing drafts. Capture interactions and recheck all guards after the delayed response/catalog lookup. Adopt the saved ID through the existing selection path; never infer from list order or create a new conversation. Retry a missing saved ID after one second, up to 30 attempts, with no overlapping requests. Abort/unmount/cancel must not restart that window. A head script captures prehydration interaction; wheel/touch, terminal tabs and draft images also suppress adoption. A seed in the image creates onboarding before the web server starts; generic background boot can prepare downloads first. Work beyond 30 seconds needs a new untouched visit or explicit setup selection.
 
 Add one regression slice at a time: idle open; explicit URL/cwd; stored tab/workspace; delayed user selection; delayed typing; ready/disabled/removed; no target; network failure; repeat render. Run each failing test before its corresponding implementation.
 
@@ -33,4 +33,4 @@ Run node contracts, TypeScript and production builds. Browser checks use new con
 
 ## 5. Package and review
 
-Regenerate both complete patch files against the fixed Pi Web ref and derive actual SHA-256 metadata, including the combined native-contributor hash. Verify fresh apply/reverse checks and contributor compatibility. Run plugin checks/tests and normal PR CI. Submit a normal PR with red/green and browser evidence; do not merge or publish tags on the parent's behalf. After the reviewed final public release, resume the root/PaaS line using only the real public archive and patch hashes.
+Regenerate both complete patch files against the fixed Pi Web ref and derive actual SHA-256 metadata, including the combined native-contributor hash. Verify fresh apply/reverse checks and contributor compatibility. Run plugin checks/tests and normal PR CI. Submit a normal PR with red/green and browser evidence; do not merge it or publish tags. After the reviewed final public release, resume the downstream image and PaaS work using only the real public archive and patch hashes.

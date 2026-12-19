@@ -2,7 +2,7 @@
 
 Requested scope: install the public plugin on the three target containers, reconnect with explicitly supplied server login, preserve installed engines, test real replies and model switching, repair defects found.
 
-1. Identify targets from PaaS and Kubernetes; save private in-container configuration backups.
+1. Identify the three target containers; save private in-container configuration backups.
 2. Install pinned public package and native settings UI; disconnect/reconnect through the plugin. Recover a host owned by another account only using the supported reset-id command; retain its old registration.
 3. Reproduce engine PATH precedence and pre-session error reporting bugs with regression tests. Classify provider payment failures without exporting raw error text.
 4. Use existing credentials and providers; probe protocol support and actual native sessions. Verify two real turns and model changes within the same synthetic session, then stop it.

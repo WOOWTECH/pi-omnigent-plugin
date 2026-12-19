@@ -2,7 +2,7 @@
 
 # v0.3.21 native lifecycle read recovery (2026-10-26)
 
-測試主機 B 的 0.3.20 現場瀏覽器驗證曾收到一次 `active=false, phase=disabled`，同一個 Pod 稍後直接讀取狀態則為 `active=true, phase=ready`。設定頁因此保持按鈕停用，未發出模型請求。本版對非明確停用的原生套件狀態有限重查，持續移除仍回傳停用，明確停用不重試。Node 測試涵蓋瞬斷、重複暫時缺口、持續移除與明確停用；上線判定仍需現場瀏覽器及供應商對話複測。
+測試主機 B 的 0.3.20 現場瀏覽器驗證曾收到一次 `active=false, phase=disabled`，同一台測試主機稍後直接讀取狀態則為 `active=true, phase=ready`。設定頁因此保持按鈕停用，未發出模型請求。本版對非明確停用的原生套件狀態有限重查，持續移除仍回傳停用，明確停用不重試。Node 測試涵蓋瞬斷、重複暫時缺口、持續移除與明確停用；上線判定仍需現場瀏覽器及供應商對話複測。
 
 # v0.3.20 Paseo 0.1.10 compatibility (2026-10-26)
 
@@ -10,7 +10,7 @@ The combined installer explicitly accepts Paseo 0.1.10 with adapter SHA256 `b303
 
 CI pins final Paseo 0.1.10 source `d544c9510dcb8b84c9b97a21562644415b000f12` and runs the production combined UI matrix. For 0.1.9 and 0.1.10 it also packs the actual plugin without hooks and runs the real installer against the compiled UI in a temporary home: source-verified prebuilt activation, reuse, package preservation, unlisted-version and forged-hash rejection. This exercises UI installation; it does not run a daemon or model conversation.
 
-Parent actual-daemon acceptance passed for source3585b36d, and source142290a plus final docs commitd544c951 preserve those product bytes. Publication requires exact-head host/combined CI, real packed-package installer acceptance and anonymous verification of the official Paseo0.1.10 archive. Omnigent 0.3.19 actual fixed-HA full-VM acceptance is still pending; the published HA0.15.6 target contains 0.3.18 and is not proof for 0.3.19. No root/HA/PaaS publication is authorized by these UI tests.
+Actual-daemon acceptance passed for source3585b36d, and source142290a plus final docs commitd544c951 preserve those product bytes. Publication requires exact-head host/combined CI, real packed-package installer acceptance and anonymous verification of the official Paseo0.1.10 archive. Omnigent 0.3.19 actual fixed-HA full-VM acceptance is still pending; the published HA add-on release 0.15.6 contains 0.3.18 and is not proof for 0.3.19. No downstream image, add-on or platform publication is authorized by these UI tests.
 
 # v0.3.19 Cross-UID stale PID recovery follow-up (2026-10-26)
 
@@ -18,13 +18,13 @@ Container restarts can reuse a saved host PID for a process owned by another UID
 
 # v0.3.18 Stale PID recovery candidate (2026-10-26)
 
-The isolated HA QA VM exposed a real restart failure in the public v0.3.16 host core (also present unchanged in v0.3.17). The saved PID was alive as an unrelated `libuv-worker`; both the boot ID and process start tick differed. Consent, installation paths, server, registered host and account ownership still matched. Strict process matching stopped recovery with `HOST_PROCESS_MISMATCH`.
+An isolated HA test installation exposed a real restart failure in the public v0.3.16 host core (also present unchanged in v0.3.17). The saved PID was alive as an unrelated `libuv-worker`; both the boot ID and process start tick differed. Consent, installation paths, server, registered host and account ownership still matched. Strict process matching stopped recovery with `HOST_PROCESS_MISMATCH`.
 
 This candidate keeps normal disconnect strict. Only the authorized resume path, inside the existing launch lock, can use a private current-UID process receipt with complete boot/start evidence to prove a stale identity. It scans for an exact current installation host before launching: one matching host is adopted, ambiguous/duplicate/unreadable hosts fail closed. Foreign processes are never signaled. Missing or malformed proof cannot authorize recovery. No initialization, provider configuration, login fallback or new registration is performed.
 
 The real-process regression failed before the fix and passes after it. Tests also cover parallel boots, existing-host adoption, foreign installations, conflicting server/path/arguments, unreadable processes, invalid/private receipt guards, account/host guards and strict disconnect. A read-only candidate classification against the actual failed QA record confirmed stale proof, no current owned host, the unrelated PID unchanged and private/installed files unchanged; it made no network/model calls or host launches. This classification is not a live recovery result: the offline QA installation remains unchanged for an official fixed-package upgrade.
 
-Public v0.3.16 and v0.3.17 remain immutable. Parent review, exact-head CI, publication, official HA upgrade and whole-VM restart validation remain release gates. Provider readiness is a separate acceptance item. Native and combined adapter patch contents are unchanged from v0.3.17; only the combined contributor version tracks this package.
+Public v0.3.16 and v0.3.17 remain immutable. Review, exact-head CI, publication, official HA upgrade and whole-VM restart validation remain release gates. Provider readiness is a separate acceptance item. Native and combined adapter patch contents are unchanged from v0.3.17; only the combined contributor version tracks this package.
 
 # v0.3.17 First-home onboarding auto-open (2026-10-26)
 
@@ -32,7 +32,7 @@ Fresh Pi Web home visits now open the exact saved pending Omnigent setup convers
 
 Local production builds passed on Node 22.23.3/linux-x64. Native and combined Paseo 0.1.7/0.1.8/0.1.9 each passed 21 browser cases, including zero-click desktop/mobile URL prompts, late onboarding and cancellation, prehydration input/click, disabled/removed/ready, memory and image-draft preservation. Existing session bytes remain intact; the real SDK/wizard appends its normal thinking setting and setup notice on opening. No provider credentials or model turns were used. Native 78 and combined 96 contract tests, five Paseo scroll cases, 120 plugin Node and 78 Python tests passed; dependency audit reported zero vulnerabilities. The official installer accepted one exact combined prebuilt and reused it across all three supported Paseo versions.
 
-v0.3.16 was already published at 2026-10-26T11:22:33Z from 7be3420 and remains unchanged. This follow-up is v0.3.17; parent review, public CI/release, root/PaaS image QA and fleet rollout are separate gates. This adapter work does not certify provider readiness or change common host recovery / HA rootfs.
+v0.3.16 was already published at 2026-10-26T11:22:33Z from 7be3420 and remains unchanged. This follow-up is v0.3.17; review, public CI/release, downstream image QA and fleet rollout are separate gates. This adapter work does not certify provider readiness or change common host recovery / HA rootfs.
 
 # v0.3.16 Authorized host recovery candidate (2026-10-26)
 
@@ -44,7 +44,7 @@ The separate Python `resume` action does not call `initialize`, `connect`, `merg
 
 The original public HA 0.15.2 QA was kept offline and unmodified. Read-only preflight confirmed that its existing consent/receipt permissions, workspace, server, exact host and remote owner meet these guards, without reconnecting or copying credentials. New public-release upgrade and restart persistence acceptance remains pending. Host restoration does not establish provider authorization, model responses, or all-engine readiness.
 
-Tests include causal red/green reproductions of restart, stale heartbeat, owner/schema and PID identity failures, and concurrent boot/launch locks. Full release-head CI and parent review are required before merge. The local environment cannot create an isolated PID namespace, so the existing UI retention suite is delegated to the unchanged CI container job; its outer-namespace result is not claimed as passing.
+Tests include causal red/green reproductions of restart, stale heartbeat, owner/schema and PID identity failures, and concurrent boot/launch locks. Full release-head CI and review are required before merge. The local environment cannot create an isolated PID namespace, so the existing UI retention suite is delegated to the unchanged CI container job; its outer-namespace result is not claimed as passing.
 
 # v0.3.14 Verification terminal-removal diagnostic (2026-10-26)
 
@@ -66,7 +66,7 @@ Native provider failures now distinguish `PROVIDER_PAYMENT_REQUIRED`, `PROVIDER_
 
 Managed UI activation now preserves the active build, two prior rollback builds, running builds and launcher fallbacks, then reclaims at most four verified older builds per operation. Unmanaged, incomplete and unverified directories remain untouched. `pi-omnigent cleanup-ui` previews only; `--apply` explicitly executes the same guarded cleanup under the install lock.
 
-A uid1000 probe on test host A identified one inactive managed build (1,585,382,864 logical bytes). The fixed candidate was then applied under the installer lock and removed only that build, preserving the active release and two rollbacks. Free space measured before/after increased from 4,381,216,768 to 6,143,037,440 bytes; this is a host snapshot delta and can include concurrent filesystem activity. A second preview found no remaining candidate. Installer tests cover legacy receipts, process use, unsafe paths, partial activation rollback and bounded cleanup; release CI results must accompany publication.
+A uid1000 probe on test host A identified one inactive managed build (1,585,382,864 logical bytes). The fixed candidate was then applied under the installer lock and removed only that build, preserving the active release and two rollbacks. Free space measured before and after the removal increased; this is a host snapshot delta and can include concurrent filesystem activity. A second preview found no remaining candidate. Installer tests cover legacy receipts, process use, unsafe paths, partial activation rollback and bounded cleanup; release CI results must accompany publication.
 
 # v0.3.11 測試主機 A／B／C 部署與模型切換（2026-10-25）
 
@@ -80,13 +80,13 @@ A uid1000 probe on test host A identified one inactive managed build (1,585,382,
 
 測試主機 B 最後一次完整驗收曾遇到 Codex `SERVER_UNREACHABLE`；其餘引擎成功，單獨重驗 Codex 後三引擎回到 ready，不能把暫時性 server 連線失敗當成模型授權問題。
 
-最後三台 `acceptance` 均回傳 exit code 0、phase ready；三引擎都有有效實際回覆回條。三個 Pod 的兩個容器皆就緒，重啟數皆為 0。
+最後三台 `acceptance` 均回傳 exit code 0、phase ready；三引擎都有有效實際回覆回條。
 
 三台桌面及手機共六個設定畫面均顯示 v0.3.11，無 page error。各自的選單數為 Claude 2、Codex 7、Pi 53；選單存在不等於全部模型都可用。
 
 限制：Pi 的原 gateway 路由曾在原生對話收到 HTTP 402，但直接協定短／長提示成功，未確定上游的最終根因；改用已實測的路由，不宣稱修復供應商計費。測試主機 C 最初 Codex 啟動失敗，重啟後完整回覆與切換通過，不能據此推定上游啟動問題永不復發。Claude Code 經 gateway 使用非 Claude 模型的官方支援限制沿用下方說明。此次未驗證所有型錄模型、長時間壓力、完整工具呼叫、ARM64 或 OIDC。
 
-測試主機 C 的 20 GiB 持久磁碟已清除可重建的下載與建置快取，仍僅約 0.9 GiB 可用；既有專案資料保留。持續商業使用前應擴容或由資料擁有者整理專案，不能把短對話驗收視為容量已足夠。
+測試主機 C 已清除可重建的下載與建置快取，持久磁碟的可用空間仍然很少；既有專案資料保留。持續商業使用前應擴容或整理專案資料，不能把短對話驗收視為容量已足夠。
 
 # v0.3.9 Omnigent 獨立網頁 Codex 模型清單（2026-10-25）
 
@@ -100,9 +100,9 @@ A uid1000 probe on test host A identified one inactive managed build (1,585,382,
 
 # v0.3.8 測試主機 F 三引擎對話及 gateway 選模驗收（2026-10-25）
 
-正式 v0.3.8 已釘選安裝於測試主機 F，使用完整共用 Pi Web 建置重新啟動；新 Pod 兩個容器就緒、重啟數皆為 0。實際瀏覽器開啟 Omnigent 與 Paseo 原生分頁，首頁和兩個 API 回 200、無 JavaScript 錯誤。Omnigent 分頁顯示版本 0.3.8、Claude／Codex／Pi 模型數 1／1／50，server 登入與 host 在線。重啟後的新一輪驗證於 07:02–07:03 UTC 讓三引擎各自取得固定正確回覆與 `cleanup: "stopped"`，整體回到 `ready`。Paseo 的三種 CLI provider 要各自驗收；其 Pi Web Remote 實測見 [Paseo 驗證紀錄](https://github.com/WOOWTECH/pi-paseo-plugin/blob/main/docs/validation.md)。
+正式 v0.3.8 已釘選安裝於測試主機 F，使用完整共用 Pi Web 建置重新啟動；服務就緒。實際瀏覽器開啟 Omnigent 與 Paseo 原生分頁，首頁和兩個 API 回 200、無 JavaScript 錯誤。Omnigent 分頁顯示版本 0.3.8、Claude／Codex／Pi 模型數 1／1／50，server 登入與 host 在線。重啟後的新一輪驗證於 07:02–07:03 UTC 讓三引擎各自取得固定正確回覆與 `cleanup: "stopped"`，整體回到 `ready`。Paseo 的三種 CLI provider 要各自驗收；其 Pi Web Remote 實測見 [Paseo 驗證紀錄](https://github.com/WOOWTECH/pi-paseo-plugin/blob/main/docs/validation.md)。
 
-本次完整建置後，測試主機 F 的 30 GB 持久磁碟達 80% 使用率；11 份共用 UI 建置合計約 19 GB。確認只有現行版本被路由引用後，保留現行版、前兩份受管回滾版及一份非受管備份，清理其餘 7 份舊受管建置。使用率降至 39%，可用空間由 6 GB 增至 19 GB，Pod 仍正常運作。清理清單留在該主機的私有工作目錄。安裝器目前**不會自動限制**舊建置數量，持續發佈時仍需監控與定期清理。
+本次完整建置後，測試主機 F 的持久磁碟使用率偏高，累積了 11 份共用 UI 建置。確認只有現行版本被路由引用後，保留現行版、前兩份受管回滾版及一份非受管備份，清理其餘 7 份舊受管建置。使用率明顯下降、可用空間增加，服務仍正常運作。清理清單留在該主機的私有工作目錄。安裝器目前**不會自動限制**舊建置數量，持續發佈時仍需監控與定期清理。
 
 目前 Claude Code 經既有 gateway 使用非 Claude 模型通過短對話；[Anthropic 官方 gateway 文件](https://code.claude.com/docs/en/llm-gateway) 明言不支援透過 gateway 將 Claude Code 路由到非 Claude 模型。商業支援與長期相容性不能由這次成功推定；需改用受支援的 Claude 路由或向供應商確認。Codex 自訂 gateway 亦應持續核對模型 metadata、工具與續聊能力，不能只憑短對話宣稱完整相容。
 
@@ -113,9 +113,9 @@ A uid1000 probe on test host A identified one inactive managed build (1,585,382,
 v0.3.8 候選版在驗證中定期查詢**插件新建測試 session** 的狀態，將 HTTP 402 投射為不含原始錯誤內文的 `PROVIDER_PAYMENT_REQUIRED`，其他任務錯誤顯示安全的 `SESSION_TASK_FAILED`。Codex 使用明確設定的 gateway／key／local provider 時，Pi Web 原生 Omnigent 分頁以該 provider 宣告的模型取代不相符的 CLI 型錄；只有未設定此類 provider 時才沿用 server 模型清單。測試主機 F 候選包的選單為 Claude 1、Codex 1、Pi 50 個模型；Codex 明確選取 `gateway/model-a` 的對話驗證通過。完整 `acceptance --chat` 於 06:52 UTC 回傳 `ready`，Claude、Codex、Pi 三引擎逐一取得真實回覆與停止回條。驗收回條不含帳密、token 或對話逐字稿。117 個 Node、47 個 Python 回歸測試、語法檢查和正式依賴 audit 均通過。
 
 Omnigent **獨立 Web 介面**的 Codex 預建對話模型選單仍由 Codex CLI 探測，可能列出原本的 8 個 GPT 模型；v0.3.8 修正的是 Pi Web 插件分頁的型錄與明確選模。Pi 的 `omnigent/gateway/model-c` 曾回傳 `RUNTIMEERROR`；每個新增模型仍須個別驗證，不把一個可用模型的成功擴張成全型錄可用保證。
-# v0.3.7 Pi 7 正式部署及轉入 v0.3.8 驗收（2026-10-25）
+# v0.3.7 測試主機 F 部署及轉入 v0.3.8 驗收（2026-10-25）
 
-公開 [v0.3.7](https://github.com/WOOWTECH/pi-omnigent-plugin/tree/v0.3.7) 的 [正式 CI](https://github.com/WOOWTECH/pi-omnigent-plugin/actions/runs/40168982980) 四個工作均通過。測試主機 F 的 Pi package 來源改為單一 v0.3.7 釘選，Paseo 保持 v0.1.4；共用 Pi Web 使用來源核對後的既有建置，回條 `prebuilt: true`、設定列 `MCP → Omnigent → Paseo`。重新啟動後新 Pod 兩個容器均就緒、重啟數皆為 0。實際瀏覽器開啟兩個設定分頁，首頁與兩個原生 API 都回 200，沒有 JavaScript 錯誤。
+公開 [v0.3.7](https://github.com/WOOWTECH/pi-omnigent-plugin/tree/v0.3.7) 的 [正式 CI](https://github.com/WOOWTECH/pi-omnigent-plugin/actions/runs/40168982980) 四個工作均通過。測試主機 F 的 Pi package 來源改為單一 v0.3.7 釘選，Paseo 保持 v0.1.4；共用 Pi Web 使用來源核對後的既有建置，回條 `prebuilt: true`、設定列 `MCP → Omnigent → Paseo`。重新啟動後服務就緒。實際瀏覽器開啟兩個設定分頁，首頁與兩個原生 API 都回 200，沒有 JavaScript 錯誤。
 
 Omnigent server 登入與 host 連線正常。v0.3.7 重啟初期 Codex 驗收遇到啟動驗證持有操作鎖；後續預設與指定模型的 Codex 驗收曾回覆超時，前一筆測試取得停止回條。一筆 server session 的 `last_task_error.code` 是 `codex_reauth_required`；另一個同時進行的排查在失敗回合找到上游 HTTP 402，並使用既有 gateway 配置完成上方 v0.3.8 候選版驗收。06:51–06:52 UTC 的 Claude、Codex、Pi 成功回條屬於後續候選版與新路由，不能倒推 v0.3.7 的 Codex 已穩定通過。Omnigent 的 server／原生引擎驗收與 Paseo 包裝的 Claude、Codex CLI 是兩個獨立驗收結果。部署回條不含登入資料或對話內容。
 

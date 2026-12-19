@@ -1,6 +1,6 @@
 # Maintenance preservation release preparation plan
 
-Goal: reconcile the exact independently reviewed v2 delta onto fresh remote main and prepare unused patch 0.3.35 for root's release decision without publishing.
+Goal: reconcile the exact independently reviewed v2 delta onto fresh remote main and prepare unused patch 0.3.35 for the release decision without publishing.
 
 1. Read remote main/instructions/workflow/version records. Preserve fresh main workflow changes and verify all frozen v2 source/evidence pins.
 2. Carry only reviewed changed/new source from v2. Bump package.json, lockfile root fields and combined adapter packageVersion consistently; retain package name/brand. Add unreleased changelog and release-preparation provenance with precise scope.

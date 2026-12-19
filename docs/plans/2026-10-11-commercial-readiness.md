@@ -6,7 +6,7 @@
 
 **Architecture:** Keep the existing Pi extension, Node coordinator, and official Omnigent credential adapter. Harden operation state and lifecycle boundaries instead of adding another service. Run failure injection in isolated state directories; live conversation checks target only that test host and stop only sessions created by the check.
 
-**Tech Stack:** Node 22 ESM / node:test, Pi SDK 1.0, Omnigent 0.16 / Python unittest, Playwright, existing Kubernetes CLI.
+**Tech Stack:** Node 22 ESM / node:test, Pi SDK 1.0, Omnigent 0.16 / Python unittest, Playwright.
 
 ---
 
@@ -15,7 +15,7 @@
 - Always collect fresh URL/account/masked password for installation or re-enable.
 - Use currently installed engines only; never install missing engine CLIs.
 - A rejected login, busy operation, unavailable server, stale engine receipt, or failed cleanup cannot report a successful setup.
-- Recover locks after pod/process replacement without accepting a reused PID as the former owner.
+- Recover locks after container/process replacement without accepting a reused PID as the former owner.
 - Native plugin disable/enable must invalidate the previous setup approval.
 - Preserve foreign launchers, account tokens for other servers, host identity, and unrelated conversations.
 - Publish immutable release reference and documented update/rollback and evidence.

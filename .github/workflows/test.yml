@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       paseo_ref:
-        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.28 release'
+        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.30-antigravity.0 source'
         required: false
         type: string
   push:

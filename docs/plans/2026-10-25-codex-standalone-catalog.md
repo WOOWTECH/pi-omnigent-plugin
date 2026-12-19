@@ -4,7 +4,7 @@
 
 **Architecture:** Synchronize a managed Codex `model_catalog_json` through the supported CLI configuration. Omnigent already fingerprints this file for host and session catalogs. Preserve user-owned catalogs; keep GET/status read-only; restore only the plugin-owned setting on disconnect or when the provider changes back to subscription. Never modify the Omnigent server or installed SDK.
 
-**Tech stack:** Python/tomlkit, Codex native catalog export, existing Node plugin lifecycle, Kubernetes, browser checks.
+**Tech stack:** Python/tomlkit, Codex native catalog export, existing Node plugin lifecycle, browser checks.
 
 1. Reproduce via the test host's `/model-options`: the one configured gateway model vs eight bundled GPT entries (failed assertion reproduced).
 2. Add regression tests for gateway projection, aliases, no-op repeat, updates, custom catalog preservation, restore and malformed settings.
