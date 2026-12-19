@@ -16,7 +16,7 @@ test('the combined adapter pins exactly Agent Connect 0.1.29-antigravity.0', () 
   assert.equal(shipped.paseo.packageName, '@woowtech/pi-paseo');
   assert.match(shipped.paseo.adapterPatchSha256, /^[a-f0-9]{64}$/);
   assert.equal(shipped.paseo.packageVersion, '0.1.29-antigravity.0');
-  assert.equal(shipped.omnigent.packageVersion, '0.3.45-antigravity.0');
+  assert.equal(shipped.omnigent.packageVersion, '0.3.46-antigravity.0');
   assert.deepEqual(shipped.paseo.compatiblePackageVersions ?? [], []);
   assert.equal(shipped.paseo.compatibleAdapters, undefined);
 });
