@@ -47,7 +47,7 @@ node --test tests/combined-meta.test.mjs tests/verify-combined.test.mjs
 
 `verify-combined` checks actual files, both contributor manifests and digests, package versions, the combined digest, the Pi Web base, and preserved internal section IDs. It accepts an unpacked package as well as a checkout and does not install or activate a service.
 
-The `Test plugin` workflow has an optional `paseo_ref` input for `workflow_dispatch`. Supply the reviewed Agent Connect source commit to validate the cross-repository candidate before a release exists. Normal push/PR/scheduled runs fetch `v<combined.paseo.packageVersion>` from the manifest. Consequently that cross-repository job is expected to require the contributor release first; do not replace it with an unrelated old tag or disable the digest check.
+The `Test plugin` workflow has an optional `paseo_ref` input for `workflow_dispatch`. Supply the reviewed Agent Connect source commit to validate the cross-repository candidate before a release exists. Normal push/PR/scheduled runs fetch the source commit that the default of `PASEO_CANDIDATE_REF` in `.github/workflows/test.yml` names, the `draftProvenance.sourceCommit` of `integrations/pi-web/combined.adapter-meta.json`: keep the two the same, and do not replace it with an unrelated old tag or disable the digest check.
 
 After source/API/UI tests, compile the combined tree and run its existing packed-package installer, settings-only, mobile-scroll, and fresh-install browser checks. They exercise no model or production deployment. Rebuild the distributable packages from the reviewed files and record their SHA-256 values; tarball hashes cannot be inferred from version numbers or adapter digests.
 
@@ -61,7 +61,7 @@ After source/API/UI tests, compile the combined tree and run its existing packed
 | k3s | `WOOWTECH/Woow_k3s_pi_agent_package`: `Dockerfile` | Omnigent 0.3.31; Paseo 0.1.15 |
 | Home Assistant add-on | `WOOWTECH/Woow_ha_pi_agent_add_on`: the add-on image build and plugin payload pins | Update in the coordinated add-on change; test Supervisor ingress separately |
 
-PaaS derivative image and chart changes are made after an accepted upstream image digest exists.
+The k3s repository on GitHub is a one-way mirror (its README says so): source changes are not made there. PaaS derivative image and chart changes are made after an accepted upstream image digest exists.
 
 Current native pins to replace together are `PIN_OMNIGENT_PLUGIN_VERSION`, `PIN_OMNIGENT_PLUGIN_SHA256`, `PIN_OMNIGENT_UI_SHA256`, `PIN_PASEO_PLUGIN_VERSION`, and `PIN_PASEO_PLUGIN_SHA256`. Current k3s arguments are `PI_OMNIGENT_VERSION`, `PI_OMNIGENT_SHA256`, `PI_OMNIGENT_UI_SHA256`, `PI_PASEO_VERSION`, and `PI_PASEO_SHA256`. Both currently pin the combined patch digest `b204fcae4f33d841810a212b71ab757d2d2956fb6e431e2ea7997980c469ef19`.
 
