@@ -1,4 +1,4 @@
-# Pi2/3/4 deployment and verification
+# Three test hosts: deployment and verification
 
 Requested scope: install the public plugin on the three target containers, reconnect with explicitly supplied server login, preserve installed engines, test real replies and model switching, repair defects found.
 

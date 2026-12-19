@@ -81,7 +81,7 @@ test('each code has an action and one next step in English, Taiwan Chinese and S
 test('NEEDS_RESET_ID keeps the host identity first: sign in with the owning account, reset-id only as a last resort', () => {
   const described = describeIssue({ code: 'NEEDS_RESET_ID', message: '此 host ID 屬於另一個 Omnigent 帳號。' });
   // reset-id cannot be undone and strands the old host under the original account
-  // (2026-10-28, pi3); agents also read these hints, so signing in comes first.
+  // (seen on a test host on 2026-10-28); agents also read these hints, so signing in comes first.
   assert.equal(described.action, 'relogin');
   assert.equal(described.message, '此 host ID 屬於另一個 Omnigent 帳號。');
   for (const text of Object.values(described.hints)) {

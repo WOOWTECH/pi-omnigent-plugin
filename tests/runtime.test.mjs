@@ -47,7 +47,7 @@ test('catalog refreshes the Pi model picker after a new native login', async t =
   ctx.callAdapter = async input => input.action === 'catalog' ? { ok: true, data: {
     host: { id: 'host-1', connected: true },
     engines: { pi: { installed: true, configured: true, ready: refreshed,
-      models: refreshed ? [{ id: 'openai-codex/gpt-6.1-sol' }] : [] } },
+      models: refreshed ? [{ id: 'openai-codex/model-a' }] : [] } },
   } } : { ok: true, data: {} };
   const first = await catalog(ctx);
   assert.equal(first.data.engines.pi.models.length, 1);
@@ -414,7 +414,7 @@ test('a slow Pi model refresh no longer holds the catalog for its full run', asy
   ctx.runPiModelRefresh = async () => { refreshCount++; await gate; refreshed = true; finish(); return { code: 0 }; };
   ctx.callAdapter = async input => input.action === 'catalog' ? { ok: true, data: {
     host: { id: 'host-1', connected: true },
-    engines: { pi: { installed: true, configured: true, ready: refreshed, models: refreshed ? [{ id: 'openai-codex/gpt-6.1-sol' }] : [] } },
+    engines: { pi: { installed: true, configured: true, ready: refreshed, models: refreshed ? [{ id: 'openai-codex/model-a' }] : [] } },
   } } : { ok: true, data: {} };
   const started = Date.now();
   const first = await Promise.race([catalog(ctx), new Promise((_, reject) => setTimeout(() => reject(new Error('catalog waited for the whole refresh')), 2_000))]);
@@ -439,7 +439,7 @@ test('verify waits for a Pi model refresh that the Settings page started', async
   ctx.runPiModelRefresh = async () => { refreshCount++; await gate; refreshed = true; return { code: 0 }; };
   ctx.callAdapter = async input => {
     if (input.action === 'catalog') return { ok: true, data: { host: { id: 'host-1', connected: true },
-      engines: { pi: { installed: true, configured: true, ready: refreshed, models: refreshed ? [{ id: 'openai-codex/gpt-6.1-sol' }] : [] } } } };
+      engines: { pi: { installed: true, configured: true, ready: refreshed, models: refreshed ? [{ id: 'openai-codex/model-a' }] : [] } } } };
     if (input.action === 'verify') return { ok: true, data: refreshed
       ? { engine: 'pi', ok: true, reply: 'OMNIGENT_CONNECTION_OK', sessionId: 'test-pi', cleanup: 'stopped' }
       : { engine: 'pi', ok: false, reason: 'MODELS_UNAVAILABLE', cleanup: 'stopped' } };
@@ -523,7 +523,7 @@ test('verify waits past the Settings page budget for a Pi model refresh it start
   ctx.runPiModelRefresh = async () => { await new Promise(resolve => setTimeout(resolve, 5_500)); refreshed = true; return { code: 0 }; };
   ctx.callAdapter = async input => {
     if (input.action === 'catalog') return { ok: true, data: { host: { id: 'host-1', connected: true },
-      engines: { pi: { installed: true, configured: true, ready: refreshed, models: refreshed ? [{ id: 'openai-codex/gpt-6.1-sol' }] : [] } } } };
+      engines: { pi: { installed: true, configured: true, ready: refreshed, models: refreshed ? [{ id: 'openai-codex/model-a' }] : [] } } } };
     if (input.action === 'verify') return { ok: true, data: refreshed
       ? { engine: 'pi', ok: true, reply: 'OMNIGENT_CONNECTION_OK', sessionId: 'test-pi', cleanup: 'stopped' }
       : { engine: 'pi', ok: false, reason: 'MODELS_UNAVAILABLE', cleanup: 'stopped' } };

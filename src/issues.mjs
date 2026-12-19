@@ -88,7 +88,7 @@ const ISSUES = Object.freeze({
 
   // Host identity and the host process.
   // Keeping the identity comes first: reset-id cannot be undone and leaves the old
-  // host offline under the original account (2026-10-28, pi3). Agents read these
+  // host offline under the original account (seen on a test host on 2026-10-28). Agents read these
   // hints through omnigent_status, so the reset is conditional and says its cost.
   NEEDS_RESET_ID: hint('relogin',
     'This host belongs to another Omnigent account. To keep its identity, sign in again in Settings → Omnigent with the account that owns it. Only if that account will not be used again, run omnigent host reset-id --yes in the terminal: it creates a new host identity and the old one stays offline under the original account.',

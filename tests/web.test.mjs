@@ -108,7 +108,7 @@ test('recognized sibling launcher is backed up and chained without self-recursio
   assert.equal(fs.readFileSync(shim, 'utf8'), original);
 });
 
-test('fallback shared-runtime launcher from Pi 6 is chained and restored byte for byte', async t => {
+test('fallback shared-runtime launcher from a test host is chained and restored byte for byte', async t => {
   const options = fixture(t);
   const shim = path.join(options.home, '.local/bin/pi-web');
   fs.mkdirSync(path.dirname(shim), { recursive: true });

@@ -22,4 +22,4 @@ Files: Pi Web `lib/settings-navigation.ts`, `components/SettingsPanel.tsx`, `com
 2. 既有 Pi Web typecheck/lint/受影響設定與路由測試；production build 單獨 checkout 執行。
 3. Playwright 檢查 MCP 右側 Omnigent、手機選單、狀態、按鈕、密碼處理及回到 MCP。
 4. 整合 patch 與 build/install 說明放入插件 repo，保留 MIT attribution。
-5. 完成候選版後，在 Pi 6 建立可回退的管理版本；原生啟動介接器使用管理版本，驗收 UI。模型授權尚未完成不宣稱 ready。
+5. 完成候選版後，在一台測試主機建立可回退的管理版本；原生啟動介接器使用管理版本，驗收 UI。模型授權尚未完成不宣稱 ready。

@@ -112,7 +112,7 @@ v0.3.13 將供應商錯誤分成 `PROVIDER_PAYMENT_REQUIRED`（付款或餘額�
 
 v0.3.14 在插件自己建立的驗證對話中，若 Pi／Claude 主終端的最新刪除事件持續兩次輪詢、至少兩秒，會提早回報 `NATIVE_TERMINAL_REMOVED` 並清理該測試對話。此代碼表示「取得驗證回覆前，主終端資源已移除」，不代表已查明崩潰、登入或額度問題。較新的終端建立事件會取消判定；成功回覆與明確的供應商錯誤優先處理，Codex 輔助終端不套用此判定。
 
-回條的 `terminalDiagnostic.phase: "before_cleanup"` 區分清理前已移除與停止測試時的正常退出，`exitCode` 只接受明確提供的整數；SDK 0.16.0 刪除事件未提供退出碼時保留 `null`。離線假時鐘回放中，終端於第 4 秒移除，驗證由原版等待 120 秒縮短為第 6 秒結束；這不是正式環境耗時保證，實際仍包含傳輸與清理時間。Pi3 原始退出原因仍未查明，本版沒有證明所有引擎 ready，也未更改 Omnigent SDK 或一般對話狀態。詳見 [離線驗證證據](https://github.com/WOOWTECH/pi-omnigent-plugin/blob/main/docs/evidence/verification-terminal-removal-v0314.json)。
+回條的 `terminalDiagnostic.phase: "before_cleanup"` 區分清理前已移除與停止測試時的正常退出，`exitCode` 只接受明確提供的整數；SDK 0.16.0 刪除事件未提供退出碼時保留 `null`。離線假時鐘回放中，終端於第 4 秒移除，驗證由原版等待 120 秒縮短為第 6 秒結束；這不是正式環境耗時保證，實際仍包含傳輸與清理時間。某台測試主機上的原始退出原因仍未查明，本版沒有證明所有引擎 ready，也未更改 Omnigent SDK 或一般對話狀態。
 
 ## 執行環境
 
@@ -169,7 +169,7 @@ Pi Web Plugins 的停用／移除操作會停止插件自動處理；移除套�
 
 Omnigent server 帳密與模型供應商授權分開。新容器即使已登入 server、host 已在線，每個引擎仍需可用的模型來源：Claude Code／Codex 可使用各自的官方登入，或由 Omnigent 設定相容的 gateway；Pi 也需設定可用模型。插件會指出尚未可用的引擎；完成後使用 `/omnigent verify`，不必重新輸入 server 帳密。如需更新連線，請在 Settings → Omnigent 填寫新資料；`/omnigent setup` 僅提示前往 Settings → Omnigent。
 
-在執行 Pi Web 的容器內，使用**與 Pi Web 主程序相同的 `HOME`** 完成供應商登入；`kubectl exec` 開出的 shell 可能預設另一個 `HOME`，導致登入成功但 Omnigent 讀不到憑證。Pi7 的 Pi Web 使用 `/data/pi-agent/home`，可在該容器 shell 執行：
+在執行 Pi Web 的容器內，使用**與 Pi Web 主程序相同的 `HOME`** 完成供應商登入；`kubectl exec` 開出的 shell 可能預設另一個 `HOME`，導致登入成功但 Omnigent 讀不到憑證。例如 Pi Web 使用 `/data/pi-agent/home` 時，可在該容器 shell 執行：
 
 ```sh
 env HOME=/data/pi-agent/home codex login --device-auth
@@ -215,11 +215,11 @@ v0.3.3 僅在驗證對話已成功停止時顯示 ready；原生 Pi Web 更新 N
 
 v0.3.4 在 v0.3.3 安全基線上加入 Paseo v0.1.4 共用 Pi Web 建置，設定列維持 MCP → Omnigent → Paseo，並固定驗證兩個來源補丁的 SHA-256。
 
-v0.3.5 修正 Pi7 瀏覽器實測發現的 Paseo 分頁標籤：顯示「Paseo」，避免未定義的翻譯鍵 `settings.paseo` 出現在設定列。
+v0.3.5 修正瀏覽器實測發現的 Paseo 分頁標籤：顯示「Paseo」，避免未定義的翻譯鍵 `settings.paseo` 出現在設定列。
 
-v0.3.6 修正單一引擎對話成功卻被整體未完成狀態顯示成操作失敗的問題；整體 `ready` 仍要求當下所有已安裝引擎取得真實回覆。選取的模型若對話失敗，畫面會顯示安全的錯誤代碼。Pi 7 初次實測有可用 Pi 模型；模型出現在選單不等於可對話。
+v0.3.6 修正單一引擎對話成功卻被整體未完成狀態顯示成操作失敗的問題；整體 `ready` 仍要求當下所有已安裝引擎取得真實回覆。選取的模型若對話失敗，畫面會顯示安全的錯誤代碼。測試主機的初次實測有可用 Pi 模型；模型出現在選單不等於可對話。
 
-v0.3.7 對驗收 session 的暫時性停止失敗最多重試一次，第二次會重新整理官方登入 token。永久權限錯誤不重試；兩次都失敗仍回報 `stop_failed`，不會誤判完整驗收。此修正減少 Pi 7 實測遇到的偶發清理失敗；失敗根因尚未確認。
+v0.3.7 對驗收 session 的暫時性停止失敗最多重試一次，第二次會重新整理官方登入 token。永久權限錯誤不重試；兩次都失敗仍回報 `stop_failed`，不會誤判完整驗收。此修正減少實測遇到的偶發清理失敗；失敗根因尚未確認。
 
 v0.3.8 在驗證時定期查詢插件建立的測試 session 狀態；上游 HTTP 402 會以不含原始錯誤內文的 `PROVIDER_PAYMENT_REQUIRED` 回報，不再等 120 秒才顯示逾時。Codex 若以 Omnigent 的 gateway／key／local provider 為預設，模型選單改顯示該 provider 明確設定的模型，避免原生 CLI 的舊訂閱型錄遮住實際可用模型；選模仍需執行真實對話驗證。
 
