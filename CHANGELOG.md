@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.47-antigravity.0 (unpublished draft)
+
+- Pair the combined Pi Web adapter exclusively with Agent Connect `0.1.31-antigravity.0`. The installer rejects `0.1.30-antigravity.0` even if the adapter bytes match.
+- Pin `semver@7.8.6` in both Pi Web adapters and override the dependency of `@earendil-works/pi-coding-agent@1.4.0`. Apply the same scoped override to the plugin's development SDK (1.1.0). The lockfiles preserve the SDKs' published dependency declarations.
+- Test the installed module from both the project root and the SDK after `npm ci --ignore-scripts` to catch a stale nested copy.
+
 ## 0.3.46-antigravity.0 (unpublished draft)
 
 All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
