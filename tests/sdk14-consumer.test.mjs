@@ -1,12 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {loadPiSdk,packageLifecycle} from '../src/web.mjs';
 
+const web = process.env.PI_OMNIGENT_TEST_WEB;
+const sdkName = '@earendil-works/pi-coding-agent';
+
+test(`${web ? 'Pi Web' : 'The plugin development install'} and its Pi SDK load semver 7.8.6`, () => {
+  const root = fs.realpathSync(web || path.resolve(import.meta.dirname, '..'));
+  const fromRoot = createRequire(path.join(root, 'package.json'));
+  const fromSdk = createRequire(path.join(root, 'node_modules', sdkName, 'package.json'));
+  assert.equal(fromSdk('./package.json').name, sdkName);
+  assert.equal(fromRoot.resolve('semver/package.json'), path.join(root, 'node_modules/semver/package.json'));
+
+  // The SDK manifest still declares 7.8.5. A stale nested copy can shadow the root override.
+  for (const load of [fromRoot, fromSdk]) {
+    assert.equal(load('semver/package.json').version, '7.8.6', load.resolve('semver'));
+    assert.equal(load('semver').valid('1.2.3-rc.1'), '1.2.3-rc.1');
+  }
+  assert.equal(fromSdk.resolve('semver'), fromRoot.resolve('semver'));
+  const project = fromRoot('./package.json');
+  assert.equal(project.overrides[sdkName].semver, '7.8.6');
+  if (web) assert.equal(project.dependencies.semver, '7.8.6');
+});
+
 test('Pi Web SDK 1.4 reads the Omnigent package lifecycle with the secured dependency graph', async t => {
-  const web=process.env.PI_OMNIGENT_TEST_WEB;
   if(!web){t.skip('Set PI_OMNIGENT_TEST_WEB to the installed Pi Web fixture');return;}
   const manifest=JSON.parse(fs.readFileSync(path.join(web,'node_modules/@earendil-works/pi-coding-agent/package.json')));
   assert.equal(manifest.version,'1.4.0');
@@ -14,7 +35,7 @@ test('Pi Web SDK 1.4 reads the Omnigent package lifecycle with the secured depen
   t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
   const agentDir=path.join(home,'agent'),pkg=path.join(home,'plugin');
   fs.mkdirSync(pkg);
-  fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'@woowtech/pi-omnigent-plugin',version:'0.3.46-antigravity.0'}));
+  fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'@woowtech/pi-omnigent-plugin',version:'0.3.47-antigravity.0'}));
   const loc={home,agentDir,root:pkg};
   const env={HOME:home,PI_OMNIGENT_SDK_ROOT:web};
   const sdk=await loadPiSdk({loc,env});

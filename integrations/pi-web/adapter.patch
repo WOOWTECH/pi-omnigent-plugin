@@ -1484,7 +1484,7 @@ index 5367458..20fd5e6 100644
    // MCP works without a project; its selection then lives under the bare name,
    // which no project key (always an array) can collide with.
 diff --git a/package-lock.json b/package-lock.json
-index f5926cf..b648dc4 100644
+index f5926cf..7d8b988 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -10,20 +10,20 @@
@@ -1509,8 +1509,9 @@ index f5926cf..b648dc4 100644
          "proper-lockfile": "4.1.2",
          "react": "^19.2.4",
          "react-dom": "^19.2.4",
-         "semver": "7.8.5",
+-        "semver": "7.8.5",
 -        "undici": "8.11.0",
++        "semver": "7.8.6",
 +        "undici": "8.12.2",
          "web-push": "^3.6.7"
        },
@@ -4492,6 +4493,19 @@ index f5926cf..b648dc4 100644
      "node_modules/react": {
        "version": "19.2.4",
        "resolved": "https://registry.npmjs.org/react/-/react-19.2.4.tgz",
+@@ -12454,9 +10625,9 @@
+       "license": "MIT"
+     },
+     "node_modules/semver": {
+-      "version": "7.8.5",
+-      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
+-      "integrity": "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==",
++      "version": "7.8.6",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
++      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
+       "license": "ISC",
+       "bin": {
+         "semver": "bin/semver.js"
 @@ -12522,9 +10693,9 @@
        "license": "MIT"
      },
@@ -4615,7 +4629,7 @@ index f5926cf..b648dc4 100644
        "license": "MIT",
        "funding": {
 diff --git a/package.json b/package.json
-index e1e903c..4707d72 100644
+index e1e903c..6dcb885 100644
 --- a/package.json
 +++ b/package.json
 @@ -48,20 +48,20 @@
@@ -4640,13 +4654,14 @@ index e1e903c..4707d72 100644
      "proper-lockfile": "4.1.2",
      "react": "^19.2.4",
      "react-dom": "^19.2.4",
-     "semver": "7.8.5",
+-    "semver": "7.8.5",
 -    "undici": "8.11.0",
++    "semver": "7.8.6",
 +    "undici": "8.12.2",
      "web-push": "^3.6.7"
    },
    "devDependencies": {
-@@ -94,5 +94,23 @@
+@@ -94,5 +94,24 @@
      "remark-math": "^6.0.0",
      "tailwindcss": "^4.2.2",
      "typescript": "^5"
@@ -4660,7 +4675,8 @@ index e1e903c..4707d72 100644
 +    "@earendil-works/pi-coding-agent": {
 +      "undici": "8.12.2",
 +      "brace-expansion": "5.0.12",
-+      "minimatch": "11.0.10"
++      "minimatch": "11.0.10",
++      "semver": "7.8.6"
 +    },
 +    "dompurify": "3.5.1",
 +    "@earendil-works/pi-agent-core": "1.4.0",

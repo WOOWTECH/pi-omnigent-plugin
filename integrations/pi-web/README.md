@@ -2,6 +2,10 @@
 
 固定上游：agegr/pi-web 0.10.0，commit 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068，MIT。
 
+0.3.47-antigravity.0 的組合補丁只搭配 Agent Connect `0.1.31-antigravity.0`。單獨與組合補丁都將 Pi Web 的直接依賴固定在 `semver@7.8.6`，並以 npm override 指定 `@earendil-works/pi-coding-agent@1.4.0` 使用同一版。SDK 發布的相依宣告仍為 `7.8.5`，鎖檔會保留這項宣告。其他需要 semver 6 的工具維持原版本。
+
+驗證時，請將兩份補丁分別套用到上述 commit 的乾淨副本。在各副本執行 `npm ci --ignore-scripts`，再執行 `PI_OMNIGENT_TEST_WEB="$PWD" node --test "$PLUGIN_ROOT/tests/sdk14-consumer.test.mjs"`，其中 `PLUGIN_ROOT` 指向本外掛的原始碼根目錄。測試會從 Pi Web 和 SDK 分別載入 semver，確認版本與解析路徑一致，並以暫存的假套件檢查 SDK 設定。
+
 原生 SettingsPanel 增加 omnigent 分頁；不需要 project。API 固定從伺服器已安裝的插件 root 載入，沿用同源及 web-auth 入口；只回傳白名單摘要，不接受 HTTP code path，不回傳 token 或帳密。GET 不建模型對話；connect 使用 verify:false；verify 須明確觸發；disconnect 須 confirm:true。
 
 adapter-meta 固定 commit 與 patch SHA-256；install-ui 建置、私有保存及原子發佈。--prebuilt-root 會先比對所有來源檔案。已安裝 Paseo 時疊加它當下的已驗證 patch；來源不一致會停止並保留原路由。shared-runtime 的 realWebBeforeOmnigentUi 留存供回退。

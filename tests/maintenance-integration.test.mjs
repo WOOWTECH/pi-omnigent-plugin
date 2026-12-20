@@ -277,7 +277,7 @@ test('bytecode with a correct after-source header but foreign executable payload
 });
 test('package explicitly includes exact runtime payload files; brand/version and hook anchor stay intact', async () => {
   const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json')));
-  assert.equal(pkg.name, '@woowtech/pi-omnigent-plugin'); assert.equal(pkg.version, '0.3.46-antigravity.0');
+  assert.equal(pkg.name, '@woowtech/pi-omnigent-plugin'); assert.equal(pkg.version, '0.3.47-antigravity.0');
   const provenance = JSON.parse(await fs.readFile(path.join(root, 'src/native-maintenance/bundle-provenance.json')));
   const manifest = JSON.stringify(Object.fromEntries(Object.keys(provenance.files).sort()
     .map(name => [name, { bytes: provenance.files[name].bytes, sha256: provenance.files[name].sha256 }])));

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       paseo_ref:
-        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.30-antigravity.0 source'
+        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.31-antigravity.0 source'
         required: false
         type: string
   push:
@@ -162,7 +162,7 @@ jobs:
         working-directory: /tmp/pi-web-omnigent
       - run: npm audit --audit-level=high
         working-directory: /tmp/pi-web-omnigent
-      - name: Verify the Pi Web SDK 1.4 consumer
+      - name: Verify semver resolution and the Pi Web SDK 1.4 consumer
         run: PI_OMNIGENT_TEST_WEB="$PWD" node --test "$GITHUB_WORKSPACE/tests/sdk14-consumer.test.mjs"
         working-directory: /tmp/pi-web-omnigent
       - run: node --test lib/omnigent-runtime.test.mjs lib/omnigent-reload.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/omnigent/route.test.mjs components/SettingsPanel.test.mjs lib/json-response.test.mjs
@@ -203,7 +203,7 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
       # Draft only: consumer installation and real-device acceptance are pending.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '3f10ad1a5d347d77d01d4897bcfde4c196dbf7a4' }}
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '860e7f51d2dbb6a958ef82a75017a63a1ec621a0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -228,7 +228,7 @@ jobs:
         working-directory: /tmp/pi-web-combined
       - run: npm audit --audit-level=high --no-fund
         working-directory: /tmp/pi-web-combined
-      - name: Verify the Pi Web SDK 1.4 consumer
+      - name: Verify semver resolution and the Pi Web SDK 1.4 consumer
         run: PI_OMNIGENT_TEST_WEB="$PWD" node --test "$GITHUB_WORKSPACE/tests/sdk14-consumer.test.mjs"
         working-directory: /tmp/pi-web-combined
       - name: Combined settings, Agent Connect targets and actual host contract
