@@ -27,6 +27,32 @@ test(`${web ? 'Pi Web' : 'The plugin development install'} and its Pi SDK load s
   if (web) assert.equal(project.dependencies.semver, '7.8.6');
 });
 
+// The audit of 2026-12-22 (high: es-toolkit < 1.53.1, parse5 < 8.1.1 through hast-util-raw <= 9.1.1 and
+// hast-util-from-html <= 2.0.3, mammoth <= 1.12.2). Both adapters pin the fixed releases; the installed copies are
+// what the browser bundle gets, so they are read from the installed tree, from where their dependents resolve them.
+test('Pi Web installs the audited es-toolkit, parse5, hast-util-raw, hast-util-from-html and mammoth', t => {
+  if (!web) { t.skip('Set PI_OMNIGENT_TEST_WEB to the installed Pi Web fixture'); return; }
+  const root = fs.realpathSync(web);
+  const project = createRequire(path.join(root, 'package.json'))('./package.json');
+  const expected = { 'es-toolkit': '1.53.1', 'hast-util-raw': '9.2.2', 'hast-util-from-html': '2.1.0', parse5: '8.1.1' };
+  for (const [name, version] of Object.entries(expected)) assert.equal(project.overrides[name], version, name);
+  assert.equal(project.devDependencies.mammoth, '1.12.3');
+  // Node's own lookup from the dependent's folder upwards (these ESM packages do not export ./package.json).
+  const version = (from, name) => {
+    for (let dir = path.join(root, 'node_modules', from); dir.startsWith(root); dir = path.dirname(dir)) {
+      const file = path.join(dir, 'node_modules', name, 'package.json');
+      if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file)).version;
+    }
+    assert.fail(`${name} is not installed for ${from}`);
+  };
+  assert.equal(version('mermaid', 'es-toolkit'), '1.53.1');
+  assert.equal(version('rehype-raw', 'hast-util-raw'), '9.2.2');
+  assert.equal(version('hast-util-raw', 'parse5'), '8.1.1');
+  assert.equal(version('hast-util-from-html-isomorphic', 'hast-util-from-html'), '2.1.0');
+  assert.equal(version('hast-util-from-html', 'parse5'), '8.1.1');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'node_modules/mammoth/package.json'))).version, '1.12.3');
+});
+
 test('Pi Web SDK 1.4 reads the Omnigent package lifecycle with the secured dependency graph', async t => {
   if(!web){t.skip('Set PI_OMNIGENT_TEST_WEB to the installed Pi Web fixture');return;}
   const manifest=JSON.parse(fs.readFileSync(path.join(web,'node_modules/@earendil-works/pi-coding-agent/package.json')));
@@ -35,7 +61,7 @@ test('Pi Web SDK 1.4 reads the Omnigent package lifecycle with the secured depen
   t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
   const agentDir=path.join(home,'agent'),pkg=path.join(home,'plugin');
   fs.mkdirSync(pkg);
-  fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'@woowtech/pi-omnigent-plugin',version:'0.3.47-antigravity.0'}));
+  fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'@woowtech/pi-omnigent-plugin',version:'0.3.48-antigravity.0'}));
   const loc={home,agentDir,root:pkg};
   const env={HOME:home,PI_OMNIGENT_SDK_ROOT:web};
   const sdk=await loadPiSdk({loc,env});

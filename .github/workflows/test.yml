@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       paseo_ref:
-        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.31-antigravity.0 source'
+        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.32-antigravity.0 source'
         required: false
         type: string
   push:
@@ -203,7 +203,7 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
       # Draft only: consumer installation and real-device acceptance are pending.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '860e7f51d2dbb6a958ef82a75017a63a1ec621a0' }}
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '48940e1ec0926742045ce219f5fdb60f9a4913a7' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

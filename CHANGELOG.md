@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.48-antigravity.0 (unpublished draft)
+
+All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
+
+- Pair the combined Pi Web adapter with Agent Connect `0.1.32-antigravity.0` (source `48940e1e`, reproducible `npm pack` archive `ed6d2b37…`, runtime `0.18.1-r1-650ff47586d4`). Its `host/adapter.patch` is byte-identical to 0.1.31-antigravity.0's (`f8149bce…`), so `combined.adapter-meta.json` lists `0.1.31-antigravity.0` in `paseo.compatiblePackageVersions`: either package can be rolled back alone. The installer still refuses every other version, including `0.1.29`, `0.1.30-antigravity.0` and later ones, even with matching adapter bytes. `bin/verify-combined.mjs` checks the runtime lock of the paired 0.1.32 source only.
+- Settings → Agent Connect (combined adapter only; the same behaviour as the container page of Podman 0.12.0-r15): while an accepted start is tracked the panel reads the status every second instead of every five, with the same 120-second deadline and no resend. A failed start shows a plain Traditional-Chinese reason and the code, from the plugin's own code only (`/api/plugin-paseo` passes `errorCode` from the listed codes and code families, any other code as `RUNTIME_FAILED`, and its `errorAt`); an unlisted code is shown with a pointer to the plugin log. The activate receipt carries `startedAt`, so an error recorded before the start began no longer ends it, and a start that the plugin did not schedule (`disabled`/`stopped` receipt) is reported at once instead of after the deadline.
+- The contributor digest of Agent Connect (`f8149bce…`) is unchanged: the panel, route and projection changes live only in `combined.adapter.patch`, the patch the installer applies when both plugins are present. The Agent Connect package's own `host/adapter.patch` (used only without this plugin's combined patch) still has the 5-second panel. The fixture of `lib/paseo-name.test.mjs` provides `PROVIDER_PACKAGES`, which the 0.1.29/0.1.32 runtime reads during activation; without it the test failed against the 0.1.32 source.
+- Both Pi Web adapters pin the releases that fix the high-severity advisories published on 2026-12-22 (CI's `npm audit --audit-level=high` failed from then on): `es-toolkit@1.53.1`, `hast-util-raw@9.2.2`, `hast-util-from-html@2.1.0` and `parse5@8.1.1` as overrides, and `mammoth@1.12.3` in place of `^1.12.0`. `tests/sdk14-consumer.test.mjs` reads the installed copies from where their dependents resolve them.
+- Digests: `adapter.patch` `a5c6eb26…`, `combined.adapter.patch` `a52afaeb…`. Release-pinning consumers (the native kit's `PIN_OMNIGENT_UI_SHA256` and its patch scripts' version lists) must move with them.
+
 ## 0.3.47-antigravity.0 (unpublished draft)
 
 - Pair the combined Pi Web adapter exclusively with Agent Connect `0.1.31-antigravity.0`. The installer rejects `0.1.30-antigravity.0` even if the adapter bytes match.
