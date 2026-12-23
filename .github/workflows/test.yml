@@ -203,7 +203,8 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
       # Draft only: consumer installation and real-device acceptance are pending.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '48940e1ec0926742045ce219f5fdb60f9a4913a7' }}
+      # Agent Connect 0.1.32-antigravity.0 as merged to main (no GitHub Release); keep equal to draftProvenance.sourceCommit.
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'd622b8e07092ba18c2bc1adc1a464d532c06bf79' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

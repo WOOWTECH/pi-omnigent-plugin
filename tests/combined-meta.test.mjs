@@ -42,8 +42,12 @@ function packageWithPaseo(t, version) {
   fs.writeFileSync(path.join(paseo, 'host/adapter-meta.json'), JSON.stringify({ schemaVersion: 1, repository: PI_WEB_REPOSITORY,
     baseCommit: PI_WEB_BASE, piWebVersion: PI_WEB_VERSION, patchSha256: sha(stand) }));
   const passed = Object.assign(new Error('gate passed'), { code: 'GATE_PASSED' });
+  // An empty PATH of its own and no explicit launcher: installUi merges process.env, and a Pi Web on the host's PATH
+  // that already serves Settings → Omnigent (a developer host) would end the call before the manifest gate.
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
   return installUi({ home, packageRoot: pkg, overlayPackageRoot: paseo, sharedHostPath: path.join(home, 'absent/host.json'),
-    env: { HOME: home, PI_CODING_AGENT_DIR: path.join(home, 'agent'), PATH: process.env.PATH },
+    env: { HOME: home, PI_CODING_AGENT_DIR: path.join(home, 'agent'), PATH: bin, PI_OMNIGENT_UI_NATIVE_WEB: '' },
     // The first build command proves the manifest was accepted; nothing is built.
     run: async () => { throw passed; } });
 }
