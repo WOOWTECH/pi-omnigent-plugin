@@ -1576,10 +1576,10 @@ index 0000000..d42868a
 +}
 diff --git a/components/PaseoPluginPanel.behavior.test.mjs b/components/PaseoPluginPanel.behavior.test.mjs
 new file mode 100644
-index 0000000..ce1bd6e
+index 0000000..4716f44
 --- /dev/null
 +++ b/components/PaseoPluginPanel.behavior.test.mjs
-@@ -0,0 +1,998 @@
+@@ -0,0 +1,1076 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import { fileURLToPath } from "node:url";
@@ -2578,12 +2578,90 @@ index 0000000..ce1bd6e
 +    else assert.doesNotMatch(f.text(), /最近一次錯誤/);
 +  }
 +});
++
++// Agent Connect start confirmation (Native v0.2.23 review, 2026-12-23): the daemon reports healthy about a second before
++// the plugin writes phase "running", and the plugin can still fail after that first healthy read (it checks the daemon's
++// identity next). The page announced "ready" on health alone, dropped back to the five-second poll, and so showed the
++// 服務狀態 row as 正在啟動 for another ~6 s; a failure that came after that read showed 需要處理 with no reason.
++function statusRow(f) {
++  const row = f.elements().find((node) => node.type === "ConfigDetailGridRow" && node.props.label === "服務狀態");
++  assert.ok(row, "the 服務狀態 row exists");
++  const flat = (node) => Array.isArray(node) ? node.map(flat).join("") : node === null || node === undefined || typeof node === "boolean" ? "" : typeof node === "object" ? flat(node.props?.children) : String(node);
++  return flat(row.props.children);
++}
++const healthyStartingStatus = { ...startingStatus, daemon: { running: true, healthy: true } };
++
++test("a healthy daemon is not a confirmed start until the plugin reports running; the row and the notice then change together", async (t) => {
++  let step = "starting";
++  const { f } = startFixture(t, () => step === "starting" ? startingStatus : step === "healthy" ? healthyStartingStatus : runningStatus);
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.equal(statusRow(f), "正在啟動");
++  step = "healthy";
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.doesNotMatch(f.text(), /服務已確認就緒/, "health alone does not confirm the start");
++  assert.equal(f.button("啟動中，等待就緒…").props.disabled, true, "the start stays tracked");
++  assert.deepEqual(f.periods(), [1000], "and keeps the one-second poll");
++  assert.equal(statusRow(f), "正在啟動");
++  step = "running";
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.match(f.text(), /服務已確認就緒/);
++  assert.equal(statusRow(f), "服務已啟動", "the row reads started on the same status read that confirms the start");
++  assert.deepEqual(f.periods(), [5000]);
++});
++
++test("a start that fails after the daemon first reports healthy is never announced ready and names its reason", async (t) => {
++  let failed = false;
++  const failure = { ...healthyStartingStatus, phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", errorAt: "2026-12-23T02:00:06.000Z" };
++  const { f, state } = startFixture(t, () => failed ? failure : healthyStartingStatus);
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  for (let read = 0; read < 4; read++) { for (const poll of f.timers.values()) poll(); await f.settle(); }
++  assert.doesNotMatch(f.text(), /服務已確認就緒/);
++  assert.deepEqual(f.periods(), [1000]);
++  failed = true;
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.doesNotMatch(f.text(), /服務已確認就緒/);
++  assert.match(f.text(), /啟動服務回報失敗：背景服務的身分檔（\.pi-paseo-owner\.json）權限太寬.*（代碼 DAEMON_IDENTITY_UNSAFE）/);
++  assert.match(statusRow(f), /^需要處理：背景服務的身分檔.*（代碼 DAEMON_IDENTITY_UNSAFE）$/);
++  assert.equal(f.button("啟動服務").props.disabled, false);
++  assert.equal(state.posts, 1);
++});
++
++test("a failed phase shows its reason in the 服務狀態 row even when no start is tracked", async (t) => {
++  const f = fixture(t, { status: { ...stoppedStatus, phase: "error", errorCode: "CONFIG_CORRUPT", errorAt: "2026-12-23T01:00:00.000Z" } });
++  await f.settle();
++  assert.equal(statusRow(f), "需要處理：Paseo 設定檔已損壞，外掛不會覆寫它。（代碼 CONFIG_CORRUPT）");
++  const g = fixture(t, { status: { ...stoppedStatus, phase: "failed" } });
++  await g.settle();
++  assert.equal(statusRow(g), "需要處理；外掛沒有回報原因，請檢查診斷。");
++});
++
++test("a failure after the page announced the start ready replaces the announcement with the reason", async (t) => {
++  let failed = false;
++  const { f } = startFixture(t, () => failed ? { ...runningStatus, phase: "error", errorCode: "DAEMON_UNREACHABLE", errorAt: "2026-12-23T02:00:20.000Z", daemon: { running: true, healthy: false } } : runningStatus);
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.match(f.text(), /服務已確認就緒/);
++  failed = true;
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.doesNotMatch(f.text(), /服務已確認就緒/);
++  assert.match(f.text(), /Agent Connect 服務啟動後回報失敗：背景服務已啟動，但沒有回應。（代碼 DAEMON_UNREACHABLE）/);
++  assert.match(statusRow(f), /^需要處理：背景服務已啟動，但沒有回應。/);
++});
 diff --git a/components/PaseoPluginPanel.tsx b/components/PaseoPluginPanel.tsx
 new file mode 100644
-index 0000000..968223a
+index 0000000..85e85d6
 --- /dev/null
 +++ b/components/PaseoPluginPanel.tsx
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,399 @@
 +"use client";
 +
 +import { useCallback, useEffect, useRef, useState } from "react";
@@ -2600,6 +2678,13 @@ index 0000000..968223a
 +const DISABLE_TIMEOUT_MS = 120_000;
 +const REQUEST_TIMEOUT_MESSAGE = "Agent Connect 要求逾時；操作結果尚未確認。請重新整理狀態後再決定下一步。";
 +const NOT_STARTED_MESSAGE = "服務沒有開始啟動：外掛沒有排程背景服務，狀態仍是「已停止」，不必再等待。常見原因是舊版留下的停止紀錄；請更新 Agent Connect 外掛，或查看外掛紀錄。";
++
++// A start is confirmed only by a phase the plugin sets once its daemon is up (runtime.activate writes "running"). A
++// healthy daemon alone is not enough: the plugin still checks the daemon's identity after that and can end in "error"
++// (DAEMON_IDENTITY_UNSAFE). A runtime that reports no phase at all keeps the old health-only confirmation.
++const STARTED_PHASES = new Set(["running", "ready", "paired", "complete"]);
++const FAILED_PHASES = new Set(["error", "failed"]);
++const FAILED_WITHOUT_REASON = "需要處理；外掛沒有回報原因，請檢查診斷。";
 +
 +const PHASE_LABELS: Record<string, string> = {
 +  restart_required: "需要重新啟動；請先停止 Agent Connect 服務，再按「啟動服務」。",
@@ -2679,9 +2764,11 @@ index 0000000..968223a
 +  const savedCollaboration = status.configuration?.agentCollaboration === true;
 +  const collaborationDirty = collaborationSupported && collaboration !== savedCollaboration;
 +  const lastStatusAt = useRef(0);
++  const readyAnnounced = useRef(0);
 +  const latestStatus = useRef<PaseoPublicStatus>({});
 +
 +  const clearStartTracking = (updateState = true) => {
++    readyAnnounced.current = 0;
 +    if (startTracking.current) clearTimeout(startTracking.current.timer);
 +    startTracking.current = null;
 +    unconfirmedStart.current = null;
@@ -2727,7 +2814,7 @@ index 0000000..968223a
 +      if (watchedStart) {
 +        if (tracking?.workspace === workspace) tracking.statusReads++;
 +        const savedChanged = nextTarget !== watchedStart.target;
-+        const terminal = next.phase === "error" || next.phase === "failed";
++        const terminal = FAILED_PHASES.has(next.phase ?? "");
 +        const restartRequired = next.phase === "restart_required" && !next.configurationPending;
 +        // host-api.lifecycle can acknowledge scheduling before runtime.activate
 +        // updates desiredEnabled/phase. Its first status read may still be stale.
@@ -2737,7 +2824,8 @@ index 0000000..968223a
 +        const terminalConfirmed = terminal && !stale && (ownError || !tracking || tracking.statusReads > 1);
 +        const healthy = next.enabled !== false && next.daemon?.healthy === true && !next.configurationPending;
 +        const activeMatches = !next.activeTarget || next.activeTarget === watchedStart.target;
-+        const ready = next.phase !== "restart_required" && healthy && activeMatches;
++        const phaseStarted = next.phase === undefined || STARTED_PHASES.has(next.phase);
++        const ready = phaseStarted && healthy && activeMatches;
 +        const activeChangedAfterReady = next.phase !== "restart_required" && healthy && Boolean(next.activeTarget) && !activeMatches;
 +        // A stopped snapshot immediately after `scheduled: true` can be stale.
 +        // Only use it to resolve a direct request timeout's unknown result; the
@@ -2751,9 +2839,14 @@ index 0000000..968223a
 +            setNotice(reason ? `啟動服務回報失敗：${reason}` : "啟動服務回報失敗；請檢查診斷後再決定下一步。");
 +          }
 +          else if (restartRequired) setNotice("Agent Connect 需要重新啟動；請先停止服務，再手動啟動。");
-+          else if (ready) setNotice("Agent Connect 服務已確認就緒。");
++          else if (ready) { setNotice("Agent Connect 服務已確認就緒。"); readyAnnounced.current = workspace; }
 +          else if (confirmedStopped) setNotice("已確認服務尚未啟動；檢查狀態後可手動重試。");
 +        }
++      } else if (readyAnnounced.current === workspace && FAILED_PHASES.has(next.phase ?? "")) {
++        // The service failed after this page announced it ready: the announcement must not stay on screen.
++        readyAnnounced.current = 0;
++        const reason = paseoFailureText(next.errorCode);
++        setNotice(reason ? `Agent Connect 服務啟動後回報失敗：${reason}` : "Agent Connect 服務啟動後回報失敗；請檢查診斷後再決定下一步。");
 +      }
 +      if (observedTarget.current !== nextTarget || next.configurationPending) { setPairUrl(null); setCatalogs([]); }
 +      observedTarget.current = nextTarget;
@@ -2892,7 +2985,7 @@ index 0000000..968223a
 +      </p>
 +      {!statusCurrent && Object.keys(status).length > 0 && <p role="status" style={{ fontSize: 12, margin: 0 }}>狀態尚未確認；以下為上次取得的資訊。請重新整理或檢查診斷。</p>}
 +      <ConfigDetailGrid>
-+        <ConfigDetailGridRow label="服務狀態">{disabled ? "插件已停用" : PHASE_LABELS[status.phase ?? ""] ?? status.phase ?? "尚未取得"}</ConfigDetailGridRow>
++        <ConfigDetailGridRow label="服務狀態">{disabled ? "插件已停用" : FAILED_PHASES.has(status.phase ?? "") ? (paseoFailureText(status.errorCode) ? `需要處理：${paseoFailureText(status.errorCode)}` : FAILED_WITHOUT_REASON) : PHASE_LABELS[status.phase ?? ""] ?? status.phase ?? "尚未取得"}</ConfigDetailGridRow>
 +        <ConfigDetailGridRow label="Agent Connect 服務">{status.daemon?.healthy ? "連線正常" : status.daemon?.running ? "程序執行中，等待連線確認" : status.daemon?.running === false ? "尚未啟動" : "尚未確認"}</ConfigDetailGridRow>
 +        <ConfigDetailGridRow label="Pi 插件">{status.packageInstalled ? (packageDisabled ? "已安裝／已停用" : "已安裝／已啟用") : "尚未確認"}</ConfigDetailGridRow>
 +        <ConfigDetailGridRow label="連線元件安裝">{status.daemon?.installed ? "已安裝" : "尚未確認"}</ConfigDetailGridRow>

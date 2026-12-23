@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.49-antigravity.0 (unpublished draft)
+
+All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
+
+- Settings → Agent Connect (combined adapter only): a tracked start is confirmed when the status reports a started phase (`running`, `ready`, `paired` or `complete`) together with a healthy daemon, not on daemon health alone. Agent Connect's daemon reports healthy about a second before the plugin writes `running`, and the plugin still checks the daemon's identity after that first healthy read. In 0.3.48 the panel announced "服務已確認就緒" on health, dropped back to the five-second poll, and left the 服務狀態 row at 正在啟動 for about six more seconds (Native v0.2.23 candidate on pi1, headless Chromium: ready notice median 12.1 s, row median 18.1 s, API `running` at 12.9 s). It now keeps the one-second poll until that phase, so the notice and the row change on the same status read. A runtime that reports no phase keeps the health-only confirmation.
+- A start that fails after the daemon first reported healthy (for example `DAEMON_IDENTITY_UNSAFE` from an owner file others can read) is no longer announced as ready; it ends with "啟動服務回報失敗：" and the plain reason and code.
+- Whenever the status phase is `error` or `failed`, the 服務狀態 row shows 需要處理 with the plugin's plain reason and code, whether or not a start is tracked, or says that the plugin reported no reason. In 0.3.48 the reason appeared only in the notice of a tracked start. If the service fails after the panel announced it ready, the announcement is replaced by "Agent Connect 服務啟動後回報失敗：" and the reason.
+- Four new panel behavior tests cover these cases; all four fail against the 0.3.48 panel. The combined-ui CI list runs 172 tests (was 168).
+- Pairing is unchanged: Agent Connect `0.1.32-antigravity.0` (`d622b8e`, archive `c694b2db…`), also accepting `0.1.31-antigravity.0`; Agent Connect's own `host/adapter.patch` (`f8149bce…`) and `adapter.patch` (`a5c6eb26…`) are unchanged. Plugin `src/` is unchanged.
+- Digest: `combined.adapter.patch` `aa14ae60…` (was `a52afaeb…`). Release-pinning consumers (the native kit's `PIN_OMNIGENT_UI_SHA256` and its patch scripts' version lists) must move with it.
+
 ## 0.3.48-antigravity.0 (unpublished draft)
 
 All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
