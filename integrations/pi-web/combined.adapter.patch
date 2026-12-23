@@ -57,10 +57,10 @@ index 0000000..6026304
 +}
 diff --git a/app/api/plugin-paseo/route.test.mjs b/app/api/plugin-paseo/route.test.mjs
 new file mode 100644
-index 0000000..7f85cc9
+index 0000000..ebf3dbf
 --- /dev/null
 +++ b/app/api/plugin-paseo/route.test.mjs
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,467 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import os from "node:os";
@@ -378,7 +378,24 @@ index 0000000..7f85cc9
 +  };
 +  const res = await f.dispatch(f.request({ action: "activate" }));
 +  assert.equal(res.status, 200);
-+  assert.deepEqual(await res.json(), { phase: "starting", scheduled: true });
++  // The receipt adds only when the start began (next test); nothing else of the plugin's answer crosses.
++  const { startedAt, ...receipt } = await res.json();
++  assert.deepEqual(receipt, { phase: "starting", scheduled: true });
++  assert.match(startedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
++});
++
++test("Paseo activation receipt records the host time before the plugin is asked; a stop receipt does not", async (t) => {
++  const f = fixture(t);
++  let askedAt = 0;
++  f.api.lifecycle = async (input) => {
++    await new Promise((resolve) => setTimeout(resolve, 20));
++    askedAt = Date.now();
++    return input.action === "disable" ? { phase: "disabled" } : { phase: "starting", scheduled: true };
++  };
++  const before = Date.now();
++  const started = await (await f.dispatch(f.request({ action: "activate" }))).json();
++  assert.ok(Date.parse(started.startedAt) >= before - 1 && Date.parse(started.startedAt) < askedAt, started.startedAt);
++  assert.deepEqual(await (await f.dispatch(f.request({ action: "disable" }))).json(), { phase: "disabled" });
 +});
 +
 +test("Plugin settings reject malformed requests before SDK discovery or lifecycle", async (t) => {
@@ -513,10 +530,10 @@ index 0000000..7f85cc9
 +});
 diff --git a/app/api/plugin-paseo/route.ts b/app/api/plugin-paseo/route.ts
 new file mode 100644
-index 0000000..8f01647
+index 0000000..4099a65
 --- /dev/null
 +++ b/app/api/plugin-paseo/route.ts
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,112 @@
 +import { NextResponse } from "next/server";
 +import { readJsonObject, RequestBodyError } from "@/lib/json-request";
 +import { homedir } from "node:os";
@@ -615,8 +632,10 @@ index 0000000..8f01647
 +        return response({ ...await publicStatus(), ...(applied ? { agentCollaborationApplied: applied } : {}) });
 +      }
 +      if (body.action === "activate" && target.disabled) return response({ error: "請先在插件設定啟用 Agent Connect。" }, 409);
++      // The host's clock, like the plugin's errorAt: an error recorded before this moment belongs to an earlier start.
++      const startedAt = new Date().toISOString();
 +      const result = await api.lifecycle({ action: body.action === "disable" ? "disable" : "enable", cwd, source: target.source, scope: target.scope, packages: body.action === "disable" ? [] : packages });
-+      return response(paseoLifecycleResult(result));
++      return response({ ...paseoLifecycleResult(result), ...(body.action === "activate" ? { startedAt } : {}) });
 +    };
 +    // Runtime reads are independently bounded. A model/provider lookup can
 +    // take minutes and must not hold the package/lifecycle mutation chain.
@@ -1557,10 +1576,10 @@ index 0000000..d42868a
 +}
 diff --git a/components/PaseoPluginPanel.behavior.test.mjs b/components/PaseoPluginPanel.behavior.test.mjs
 new file mode 100644
-index 0000000..dc5c30c
+index 0000000..ce1bd6e
 --- /dev/null
 +++ b/components/PaseoPluginPanel.behavior.test.mjs
-@@ -0,0 +1,902 @@
+@@ -0,0 +1,998 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import { fileURLToPath } from "node:url";
@@ -1576,7 +1595,7 @@ index 0000000..dc5c30c
 +// Run the actual panel and callbacks with a small hook scheduler. Fetch and
 +// timers are isolated; JSX retains the real button props and displayed text.
 +function fixture(t, { status = {}, fetch } = {}) {
-+  const hooks = [], effects = [], requests = [], timers = new Map(), deadlines = new Map();
++  const hooks = [], effects = [], requests = [], timers = new Map(), deadlines = new Map(), periods = new Map();
 +  let now = Date.now();
 +  let cursor = 0, tree, props = { cwd: "/fixture/project" }, nextTimer = 0;
 +  const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
@@ -1604,9 +1623,9 @@ index 0000000..dc5c30c
 +  const blocks = Object.fromEntries(["ConfigButton", "ConfigDetailActions", "ConfigDetailGrid", "ConfigDetailGridRow", "ConfigFooterStatus", "ConfigSectionTitle", "ConfigSwitch"].map((name) => [name, name]));
 +  const sandbox = vm.createContext({
 +    fetch: async (url, options) => { requests.push({ url, options }); return fetch ? fetch(url, options) : Response.json(status); },
-+    document: { hidden: false }, navigator: {}, console, AbortController, Date: { now: () => now },
-+    setInterval(callback) { const id = ++nextTimer; timers.set(id, callback); return id; },
-+    clearInterval(id) { timers.delete(id); },
++    document: { hidden: false }, navigator: {}, console, AbortController, Date: { now: () => now, parse: Date.parse },
++    setInterval(callback, period) { const id = ++nextTimer; timers.set(id, callback); periods.set(id, period); return id; },
++    clearInterval(id) { timers.delete(id); periods.delete(id); },
 +    setTimeout(callback, delay) { const id = ++nextTimer; deadlines.set(id, { callback, at: now + delay }); return id; },
 +    clearTimeout(id) { deadlines.delete(id); },
 +  });
@@ -1651,7 +1670,7 @@ index 0000000..dc5c30c
 +  }
 +  t.after(() => { for (const hook of hooks) hook?.cleanup?.(); });
 +  render();
-+  return { render, text: () => text(tree), button, elements: () => elements(tree), settle, requests, timers, deadlines, advance };
++  return { render, text: () => text(tree), button, elements: () => elements(tree), settle, requests, timers, deadlines, advance, periods: () => [...periods.values()] };
 +}
 +
 +test("Paseo Stop stays available while a paused daemon is still running", async (t) => {
@@ -2463,23 +2482,124 @@ index 0000000..dc5c30c
 +  assert.match(f.text(), /標的已變更.*解除啟動等待/);
 +  assert.doesNotMatch(f.text(), /服務已確認就緒/);
 +});
++
++// Agent Connect start feedback (pi1, 2026-12-23): the page read the status every 5 s and, on a failed start, said only
++// "check the diagnostics". It now reads every second while a start is tracked, names the plugin's error code in plain
++// words, says at once when the plugin scheduled nothing, and does not end a new start on an earlier start's error.
++const STARTED_AT = "2026-12-23T02:00:00.000Z";
++const stoppedStatus = { phase: "stopped", enabled: false, packageEnabled: true, configuration: { target: "paseo" }, daemon: { running: false, healthy: false } };
++const startingStatus = { phase: "starting", enabled: true, packageEnabled: true, configuration: { target: "paseo" }, activeTarget: "paseo", daemon: { running: true, healthy: false } };
++const runningStatus = { phase: "running", enabled: true, packageEnabled: true, configuration: { target: "paseo" }, activeTarget: "paseo", daemon: { running: true, healthy: true } };
++function startFixture(t, afterStart, receipt = { phase: "starting", scheduled: true, startedAt: STARTED_AT }) {
++  const state = { activated: false, reads: 0, posts: 0 };
++  const f = fixture(t, { fetch: async (_url, options) => {
++    if (options?.method === "POST") { state.posts++; state.activated = true; return Response.json(receipt); }
++    if (!state.activated) return Response.json(stoppedStatus);
++    return Response.json(afterStart(state.reads++));
++  } });
++  return { f, state };
++}
++
++test("a tracked start reads the status every second and returns to five seconds once it is ready", async (t) => {
++  let ready = false;
++  const { f } = startFixture(t, () => ready ? runningStatus : startingStatus);
++  await f.settle();
++  assert.deepEqual(f.periods(), [5000], "an idle page keeps its five-second poll");
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.equal(f.button("啟動中，等待就緒…").props.disabled, true);
++  assert.deepEqual(f.periods(), [1000], "one poll, every second, while the start is tracked");
++  ready = true;
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.match(f.text(), /服務已確認就緒/);
++  assert.deepEqual(f.periods(), [5000]);
++});
++
++test("a failed start names the plugin's reason and code on the first status read stamped after the start", async (t) => {
++  const { f, state } = startFixture(t, () => ({ ...stoppedStatus, phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", errorAt: "2026-12-23T02:00:01.500Z" }));
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.equal(state.reads, 1, "only the receipt-following status read happened");
++  assert.equal(f.button("啟動服務").props.disabled, false, "this start's own error ends the wait at once");
++  assert.match(f.text(), /啟動服務回報失敗：背景服務的身分檔（\.pi-paseo-owner\.json）權限太寬.*600.*（代碼 DAEMON_IDENTITY_UNSAFE）/);
++  assert.doesNotMatch(f.text(), /請檢查診斷後再決定下一步/);
++  assert.equal(state.posts, 1);
++});
++
++test("an unlisted plugin code is shown as it is with a pointer to the plugin log", async (t) => {
++  const { f } = startFixture(t, () => ({ ...stoppedStatus, phase: "error", errorCode: "DAEMON_SOMETHING_NEW", errorAt: "2026-12-23T02:00:02.000Z" }));
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.match(f.text(), /啟動服務回報失敗：外掛回報錯誤（代碼 DAEMON_SOMETHING_NEW），請查看外掛紀錄。/);
++});
++
++test("an error stamped before the start began belongs to an earlier start and does not end this one", async (t) => {
++  let ready = false;
++  const earlier = { ...stoppedStatus, phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", errorAt: "2026-12-23T01:59:58.000Z" };
++  const { f } = startFixture(t, () => ready ? runningStatus : earlier);
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  for (let read = 0; read < 3; read++) {
++    for (const poll of f.timers.values()) poll();
++    await f.settle();
++    assert.equal(f.button("啟動中，等待就緒…").props.disabled, true, `read ${read + 2} still shows the earlier error`);
++  }
++  assert.doesNotMatch(f.text(), /啟動服務回報失敗/);
++  ready = true;
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.match(f.text(), /服務已確認就緒/);
++});
++
++test("a start the plugin did not schedule is reported at once instead of after the deadline", async (t) => {
++  const { f, state } = startFixture(t, () => stoppedStatus, { phase: "disabled", startedAt: STARTED_AT });
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.match(f.text(), /服務沒有開始啟動：外掛沒有排程背景服務.*不必再等待/);
++  assert.equal(f.button("啟動服務").props.disabled, false);
++  assert.equal(f.deadlines.size, 0, "no start deadline is armed");
++  assert.equal(state.posts, 1);
++});
++
++test("the start deadline adds the latest error of this start, never an earlier one", async (t) => {
++  for (const [errorAt, expected] of [["2026-12-23T02:00:03.000Z", true], ["2026-12-23T01:59:00.000Z", false]]) {
++    const { f } = startFixture(t, () => ({ ...startingStatus, errorCode: "PORT_UNAVAILABLE", errorAt }));
++    await f.settle();
++    f.button("啟動服務").props.onClick();
++    await f.settle();
++    await f.advance(120_000);
++    assert.match(f.text(), /結果尚未確認.*不會自動重送/);
++    if (expected) assert.match(f.text(), /最近一次錯誤：背景服務需要的連接埠已被占用。（代碼 PORT_UNAVAILABLE）/);
++    else assert.doesNotMatch(f.text(), /最近一次錯誤/);
++  }
++});
 diff --git a/components/PaseoPluginPanel.tsx b/components/PaseoPluginPanel.tsx
 new file mode 100644
-index 0000000..b83d71b
+index 0000000..968223a
 --- /dev/null
 +++ b/components/PaseoPluginPanel.tsx
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,384 @@
 +"use client";
 +
 +import { useCallback, useEffect, useRef, useState } from "react";
 +import { ConfigButton, ConfigDetailActions, ConfigDetailGrid, ConfigDetailGridRow, ConfigFooterStatus, ConfigSectionTitle, ConfigSwitch } from "./SettingsUi";
-+import { PASEO_PROVIDERS, CONNECTION_TARGETS, connectionTarget, isConnectionTarget, type ConnectionTarget, paseoModelCatalog, paseoProviderLabel, paseoPublicStatus, safePaseoPairUrl, agentCollaborationResult, type PaseoConfigInput, type PaseoModelCatalog, type PaseoPublicStatus } from "@/lib/paseo-ui";
++import { PASEO_PROVIDERS, CONNECTION_TARGETS, connectionTarget, isConnectionTarget, type ConnectionTarget, paseoModelCatalog, paseoProviderLabel, paseoPublicStatus, paseoFailureText, safePaseoPairUrl, agentCollaborationResult, type PaseoConfigInput, type PaseoModelCatalog, type PaseoPublicStatus } from "@/lib/paseo-ui";
 +
 +const STATUS_FRESH_MS = 15_000;
 +const START_WAIT_MS = 120_000;
++// While a start is tracked the status is read every second instead of every five; a tick that finds the previous
++// read still pending is skipped. The deadline stays START_WAIT_MS; nothing is ever resent.
++const START_POLL_MS = 1_000;
++const IDLE_POLL_MS = 5_000;
 +const REQUEST_TIMEOUT_MS = 30_000;
 +const DISABLE_TIMEOUT_MS = 120_000;
 +const REQUEST_TIMEOUT_MESSAGE = "Agent Connect 要求逾時；操作結果尚未確認。請重新整理狀態後再決定下一步。";
++const NOT_STARTED_MESSAGE = "服務沒有開始啟動：外掛沒有排程背景服務，狀態仍是「已停止」，不必再等待。常見原因是舊版留下的停止紀錄；請更新 Agent Connect 外掛，或查看外掛紀錄。";
 +
 +const PHASE_LABELS: Record<string, string> = {
 +  restart_required: "需要重新啟動；請先停止 Agent Connect 服務，再按「啟動服務」。",
@@ -2536,7 +2656,7 @@ index 0000000..b83d71b
 +  const [startWaiting, setStartWaiting] = useState(false);
 +  const [startUnconfirmed, setStartUnconfirmed] = useState(false);
 +  const requestVersions = useRef({ workspace: 0, refresh: 0, action: 0, mutation: false, pendingRefresh: 0 });
-+  const startTracking = useRef<{ workspace: number; target: string; statusReads: number; timer: ReturnType<typeof setTimeout> } | null>(null);
++  const startTracking = useRef<{ workspace: number; target: string; statusReads: number; startedAt: string | null; timer: ReturnType<typeof setTimeout> } | null>(null);
 +  const unconfirmedStart = useRef<{ workspace: number; target: string } | null>(null);
 +  const nameEdited = useRef(false);
 +  const targetEdited = useRef(false);
@@ -2559,6 +2679,7 @@ index 0000000..b83d71b
 +  const savedCollaboration = status.configuration?.agentCollaboration === true;
 +  const collaborationDirty = collaborationSupported && collaboration !== savedCollaboration;
 +  const lastStatusAt = useRef(0);
++  const latestStatus = useRef<PaseoPublicStatus>({});
 +
 +  const clearStartTracking = (updateState = true) => {
 +    if (startTracking.current) clearTimeout(startTracking.current.timer);
@@ -2567,16 +2688,23 @@ index 0000000..b83d71b
 +    if (updateState) { setStartWaiting(false); setStartUnconfirmed(false); }
 +  };
 +
-+  const beginStartTracking = (workspace: number, targetId: string) => {
++  // An error the plugin recorded before the host received this start belongs to an earlier attempt (both times are
++  // the host's clock). Without either time the first status read after the receipt is treated as possibly stale.
++  const staleError = (next: PaseoPublicStatus, startedAt: string | null | undefined) =>
++    Boolean(startedAt && next.errorAt && Date.parse(next.errorAt) < Date.parse(startedAt));
++
++  const beginStartTracking = (workspace: number, targetId: string, startedAt: string | null) => {
 +    clearStartTracking(false);
-+    const tracking = { workspace, target: targetId, statusReads: 0, timer: undefined as unknown as ReturnType<typeof setTimeout> };
++    const tracking = { workspace, target: targetId, statusReads: 0, startedAt, timer: undefined as unknown as ReturnType<typeof setTimeout> };
 +    tracking.timer = setTimeout(() => {
 +      if (startTracking.current !== tracking) return;
 +      startTracking.current = null;
 +      setStartWaiting(false);
 +      unconfirmedStart.current = { workspace, target: targetId };
 +      setStartUnconfirmed(true);
-+      setNotice("啟動要求逾時，結果尚未確認；請重新整理狀態。本頁不會自動重送啟動。");
++      const last = latestStatus.current;
++      const reason = staleError(last, startedAt) ? "" : paseoFailureText(last.errorCode);
++      setNotice(`啟動要求逾時，結果尚未確認；請重新整理狀態。本頁不會自動重送啟動。${reason ? ` 最近一次錯誤：${reason}` : ""}`);
 +    }, START_WAIT_MS);
 +    startTracking.current = tracking;
 +    setStartWaiting(true);
@@ -2591,6 +2719,7 @@ index 0000000..b83d71b
 +      const next = paseoPublicStatus(await request(cwd));
 +      if (workspace !== versions.workspace || version !== versions.refresh) return;
 +      lastStatusAt.current = Date.now();
++      latestStatus.current = next;
 +      const nextTarget = next.configuration?.target ?? next.selectedTarget ?? "paseo";
 +      const tracking = startTracking.current;
 +      const uncertain = unconfirmedStart.current;
@@ -2602,7 +2731,10 @@ index 0000000..b83d71b
 +        const restartRequired = next.phase === "restart_required" && !next.configurationPending;
 +        // host-api.lifecycle can acknowledge scheduling before runtime.activate
 +        // updates desiredEnabled/phase. Its first status read may still be stale.
-+        const terminalConfirmed = terminal && (!tracking || tracking.statusReads > 1);
++        // An error stamped after this start began is this start's own; one stamped before it is an earlier start's.
++        const stale = staleError(next, tracking?.startedAt);
++        const ownError = Boolean(tracking?.startedAt && next.errorAt && !stale);
++        const terminalConfirmed = terminal && !stale && (ownError || !tracking || tracking.statusReads > 1);
 +        const healthy = next.enabled !== false && next.daemon?.healthy === true && !next.configurationPending;
 +        const activeMatches = !next.activeTarget || next.activeTarget === watchedStart.target;
 +        const ready = next.phase !== "restart_required" && healthy && activeMatches;
@@ -2614,7 +2746,10 @@ index 0000000..b83d71b
 +        if (savedChanged || terminalConfirmed || restartRequired || ready || activeChangedAfterReady || confirmedStopped) {
 +          clearStartTracking();
 +          if (savedChanged || activeChangedAfterReady) setNotice("連線標的已變更；已解除啟動等待。請確認目前與已儲存的標的。");
-+          else if (terminalConfirmed) setNotice("啟動服務回報失敗；請檢查診斷後再決定下一步。");
++          else if (terminalConfirmed) {
++            const reason = paseoFailureText(next.errorCode);
++            setNotice(reason ? `啟動服務回報失敗：${reason}` : "啟動服務回報失敗；請檢查診斷後再決定下一步。");
++          }
 +          else if (restartRequired) setNotice("Agent Connect 需要重新啟動；請先停止服務，再手動啟動。");
 +          else if (ready) setNotice("Agent Connect 服務已確認就緒。");
 +          else if (confirmedStopped) setNotice("已確認服務尚未啟動；檢查狀態後可手動重試。");
@@ -2662,9 +2797,9 @@ index 0000000..b83d71b
 +    const timer = setInterval(() => {
 +      if (lastStatusAt.current && Date.now() - lastStatusAt.current >= STATUS_FRESH_MS) setStatusCurrent(false);
 +      if (!document.hidden) void refresh();
-+    }, 5000);
++    }, startWaiting ? START_POLL_MS : IDLE_POLL_MS);
 +    return () => clearInterval(timer);
-+  }, [disabled, status.packageEnabled, refresh]);
++  }, [disabled, status.packageEnabled, refresh, startWaiting]);
 +  useEffect(() => { if (disabled || status.packageEnabled === false || status.enabled === false || !statusCurrent) { setPairUrl(null); setCatalogs([]); } }, [disabled, status.packageEnabled, status.enabled, statusCurrent]);
 +
 +  const action = async (kind: "activate" | "disable" | "diagnose" | "pair" | "config" | "models", provider?: string) => {
@@ -2712,8 +2847,11 @@ index 0000000..b83d71b
 +        const applied = agentCollaborationResult(result.agentCollaborationApplied);
 +        const turnedOn = paseoPublicStatus(result).configuration?.agentCollaboration === true;
 +        if (kind === "activate" && result.scheduled === true) {
-+          beginStartTracking(workspace, savedTarget.id);
++          beginStartTracking(workspace, savedTarget.id, typeof result.startedAt === "string" && Number.isFinite(Date.parse(result.startedAt)) ? result.startedAt : null);
 +          setNotice("Agent Connect 服務已排入背景啟動；啟動中，等待服務就緒。");
++        } else if (kind === "activate" && (result.phase === "disabled" || result.phase === "stopped")) {
++          // The plugin did not schedule its supervisor: nothing will start, so say so now instead of waiting.
++          setNotice(NOT_STARTED_MESSAGE);
 +        } else setNotice(kind !== "config" ? (kind === "disable" ? "已要求停止 Agent Connect 服務。" : "Agent Connect 啟動要求已送出；正在確認服務狀態。")
 +          : applied === "applied" ? (turnedOn
 +            ? "設定已儲存。代理協作已開啟：之後新開的對話才有協作工具，已開著的對話維持原樣。"
@@ -2933,7 +3071,7 @@ index bf3a2ff..51567f6 100644
        </div>
      </div>
 diff --git a/docs/agents/settings-ui.md b/docs/agents/settings-ui.md
-index 274b438..c24e58b 100644
+index 274b438..a41607c 100644
 --- a/docs/agents/settings-ui.md
 +++ b/docs/agents/settings-ui.md
 @@ -2,6 +2,7 @@
@@ -2944,13 +3082,14 @@ index 274b438..c24e58b 100644
  - `/api/skills` lists through `DefaultResourceLoader`, so settings paths, package skills and project `.agents/skills` appear as the runtime sees them. Toggling a skill edits only the `disable-model-invocation` frontmatter key of its `SKILL.md`, so user formatting survives, and `PATCH /api/skills` edits only `.md` files (its roots also hold `auth.json`, settings and project files). `/api/skills/install` shells through `npx skills add ... --agent pi`; project installs run in the selected cwd.
  - **Group switches.** Each sidebar group of the Skills, Plugins and MCP panels (a skill scope, a package scope, an `mcp.json`; not standalone extensions) has a `ConfigSidebarGroupSwitch` in its heading row, so the 190px phone sidebar loses no height. As with the Models provider switch, it is on only while every row is: a partial group reads as off beside its `n/m` count and one click completes it. A panel whose group can hold rows its switch never turns on passes its own `checked` (MCP: `mcpGroupSwitchChecked()`), or the switch stays off for good. One request carries the list (`PATCH /api/skills` `filePaths`, `POST /api/plugins` `packages`, `POST /api/mcp` `set-enabled` `servers`) and answers per item, so a refused row does not stop the rest; what was left undone shows under the heading (`ConfigSidebarGroupStatus`). An entry already in the requested state is left alone; enabling keeps an entry's own keys such as `autoload`. `SettingsManager` never throws a failed load or write (`flush()` resolves), so the bulk plugin path reads `drainErrors()`, or an unreadable settings.json would report success. Disabling empties the four resource lists and keeps no filters, so a group switched off leaves an enabled filtered package on (the SDK reports every object entry as `filtered`) and says so; the bulk route refuses it.
  
-@@ -10,3 +11,10 @@
+@@ -10,3 +11,11 @@
  - **Every add pane chooses global or project in one place:** a `ConfigSaveTarget` (scope switch aria-labelled `config.saveTo`, plus the path that choice writes to) first under the pane's title, where a detail pane shows its `ConfigScopeTag` and path. Skills, Plugins and MCP get it through `ConfigAddSourceHeading` (title, the catalog links at its right, then the save target); Sub-agents put it in the detail header in place of the tag while creating. The submit button stays where its flow needs it (Install under the source box or on each skill result, Save in the footer, Add at the end of the MCP form), with why it waits beside it, not under the save target. The path is shown whole, never cut short: it wraps after a separator (`<wbr>`), then anywhere. Sub-agents offer both scopes whatever the folder's trust: profiles are not project resources that wait for it.
  - **Why a control is unavailable is visible text** — a scope switch's `disabledReason` (under the switch's whole line, so controls passed as its `children` stay level with it), the note under a detail header, a footer summary that opens its diagnostics — never only a `title` tooltip, which a touch screen cannot show.
  - `ConfigTrustNotice` shows its button only when given `onTrust`; Settings › MCP passes AppShell's trust dialog through `SettingsPanel` (see **Trust from Settings** in [mcp-settings.md](mcp-settings.md)). Skills and Plugins take the page's `trust` and reload after a decision but have no Trust button; adding one needs `onOpenTrustDialog` passed to them and `mcpProjectTrustable()`'s rule.
 +- **Settings › Omnigent shows the plugin's own reason.** `/api/omnigent` passes only `issue.code`, `message`, `hints` (`en`, `zh-TW`, `zh-CN`) and `action` from the installed plugin's `status()`, and the host supervisor's `state`, `manager`, `managed` and `managerRunning`. The panel shows the hint in the reader's language with its code; plugins before 0.3.30 send no hints, so the panel keeps its generic text. A next step gets a button only for an operation the panel already has (`relogin` opens the sign-in form, `verify` sends the verify request, `retry` reads the status again); `reset-host-id`, `repair` and `contact-admin` stay in the hint text until the plugin exposes an operation for them. The `error` phase never shows the signed-in sentence.
 +
 +- Plugin/Paseo mutations parse bounded UTF-8 JSON objects before settings or runtime discovery (64 KiB plugins, 16 KiB Paseo). Reject malformed scopes/sources/cwds without SDK work; success and refusal responses use no-store. The Paseo panel pauses polls during mutations, ignores obsolete workspace/action responses, and expires readiness after 15 seconds without a confirmed status. Slow polls share one pending read. `restart_required` instructs Stop then Start and disables pairing/model reads until recovery. Runtime status cache invalidation remains the installed plugin’s responsibility.
++- Agent Connect start feedback: while an accepted start is tracked the Paseo panel reads the status every second (otherwise every 5 s); the 120-second deadline and the no-resend rule stay. The activate receipt adds `startedAt` (host clock, taken before the plugin is asked). Public status carries only `errorCode` (the plugin's listed codes and code families; any other code becomes `RUNTIME_FAILED`) and its `errorAt`. An error stamped after `startedAt` ends the wait at once with a plain Traditional-Chinese reason and the code (an unlisted code is shown with a pointer to the plugin log); one stamped before it belongs to an earlier start and is ignored. A receipt that scheduled nothing (`disabled`/`stopped`) is reported at once.
 +
 +- Settings > Plugins uses its existing `.config-detail` scroller for Paseo. Keep the Paseo panel in that detail area without a nested vertical scroller. Verify physical touch/wheel access to bottom controls, expanded catalogs and back to the heading with the mobile scroll regression against a deployed Settings > Plugins panel.
 +
@@ -3941,7 +4080,7 @@ index 0000000..20ec1fd
 +});
 diff --git a/lib/omnigent-runtime.test.mjs b/lib/omnigent-runtime.test.mjs
 new file mode 100644
-index 0000000..b082232
+index 0000000..7f5e904
 --- /dev/null
 +++ b/lib/omnigent-runtime.test.mjs
 @@ -0,0 +1,129 @@
@@ -4268,10 +4407,10 @@ index 0000000..f24c528
 +}
 diff --git a/lib/paseo-name.test.mjs b/lib/paseo-name.test.mjs
 new file mode 100644
-index 0000000..235f4e6
+index 0000000..a68e34d
 --- /dev/null
 +++ b/lib/paseo-name.test.mjs
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,67 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import os from "node:os";
@@ -4307,7 +4446,9 @@ index 0000000..235f4e6
 +    "./state.mjs": { RuntimeError, locations: () => loc, readState: () => state, updateState: (value) => (state = { ...state, ...value }), withRuntimeLock: async (fn) => fn(), processIdentity: () => "fixture", privateDirectory: (dir) => fs.mkdirSync(dir, { recursive: true }), atomicJson: writeRecord },
 +    "./process.mjs": { findExecutable: () => assert.fail("No installers may execute"), runProcess: async (_command, args) => { assert.ok(args.includes("--version"), "Only fixture version detection is allowed"); assert.equal(args[0], path.join(runtimeDir, "node_modules/@getpaseo/cli/bin/paseo")); return paseoVersion; } },
 +    "./runtime-layout.mjs": { ...runtimeLayout, runtimeReady: () => true, markRuntimeReady: () => {} },
-+    "./provider-launchers.mjs": { resolveProviderLaunchers: async () => ({}), configureProviders: () => ({}) },
++    // Agent Connect 0.1.29 / 0.1.32-antigravity.0 read PROVIDER_PACKAGES to decide whether a provider needs the full,
++    // installing detection; none of these fixture providers is missing, so no installer runs.
++    "./provider-launchers.mjs": { resolveProviderLaunchers: async () => ({}), configureProviders: () => ({}), PROVIDER_PACKAGES: Object.freeze({ claude: {}, codex: {}, pi: {} }) },
 +    "./onboarding.mjs": { readRecord, writeRecord },
 +    "./supervisor.mjs": {},
 +  };
@@ -4992,13 +5133,13 @@ index 0000000..4106d1d
 +}
 diff --git a/lib/paseo-ui.test.mjs b/lib/paseo-ui.test.mjs
 new file mode 100644
-index 0000000..417c6eb
+index 0000000..1729d7d
 --- /dev/null
 +++ b/lib/paseo-ui.test.mjs
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,100 @@
 +import assert from "node:assert/strict";
 +import test from "node:test";
-+import { PASEO_PROVIDERS, paseoDiagnosticChecks, paseoPublicStatus, readPaseoConfig, safePaseoPairUrl } from "./paseo-ui.ts";
++import { PASEO_PROVIDERS, paseoDiagnosticChecks, paseoErrorCode, paseoFailureText, paseoPublicStatus, readPaseoConfig, safePaseoPairUrl } from "./paseo-ui.ts";
 +
 +test("pairing opens only the official app and stays out of public status", () => {
 +  assert.equal(safePaseoPairUrl("https://app.paseo.sh/#offer=abc_DEF-123"), "https://app.paseo.sh/#offer=abc_DEF-123");
@@ -5068,12 +5209,40 @@ index 0000000..417c6eb
 +  const status = paseoPublicStatus({ providers: [{ provider: "antigravity", status: "ready", defaultModeId: "full-access", modes: [{ id: "default", label: "Default" }, { id: "full-access", label: "Full access" }] }] });
 +  assert.equal(status.providers[0].defaultModeId, "full-access");
 +});
++
++test("only the plugin's own error code and its time cross the boundary, and survive a second projection", () => {
++  const at = "2026-12-23T02:00:01.500Z";
++  // Agent Connect 0.1.32 reports errorCode itself; 0.1.31 and older only keep state.lastError.
++  for (const host of [{ phase: "error", state: { lastError: { code: "DAEMON_IDENTITY_UNSAFE", at, message: "/home/user/secret" } } },
++    { phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", diagnosticCode: "DAEMON_IDENTITY_UNSAFE", state: { lastError: { code: "DAEMON_IDENTITY_UNSAFE", at } } }]) {
++    const projected = paseoPublicStatus(host);
++    assert.deepEqual(projected, { phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", errorAt: at });
++    assert.deepEqual(paseoPublicStatus(projected), projected, "the browser projects the route's answer again");
++  }
++  // A Node or system code becomes the plugin's catch-all; anything that is not a code does not pass at all.
++  for (const code of ["ENOENT", "EACCES", "ERR_INVALID_ARG_TYPE", "SIGKILL"]) assert.equal(paseoPublicStatus({ state: { lastError: { code, at } } }).errorCode, "RUNTIME_FAILED", code);
++  for (const code of ["enoent", "Error: /home/user/.ssh/id_rsa", "A", `DAEMON_${"X".repeat(70)}`, 42, null]) assert.deepEqual(paseoPublicStatus({ state: { lastError: { code, at } } }), {}, String(code));
++  // diagnosticCode only explains an error phase; a bad time is dropped but the code stays.
++  assert.deepEqual(paseoPublicStatus({ phase: "running", diagnosticCode: "RESTART_REQUIRED" }), { phase: "running" });
++  assert.deepEqual(paseoPublicStatus({ phase: "error", diagnosticCode: "CONFIG_CORRUPT" }), { phase: "error", errorCode: "CONFIG_CORRUPT" });
++  assert.deepEqual(paseoPublicStatus({ errorCode: "PORT_UNAVAILABLE", errorAt: "yesterday" }), { errorCode: "PORT_UNAVAILABLE" });
++  assert.equal(paseoErrorCode("OMNIGENT_GATEWAY_TOKEN_MISSING"), "OMNIGENT_GATEWAY_TOKEN_MISSING");
++  assert.equal(paseoErrorCode("INVALID_CONNECTION_TARGET"), "INVALID_CONNECTION_TARGET");
++});
++
++test("start failure reasons are plain Traditional Chinese with the code; unknown codes stay visible", () => {
++  assert.equal(paseoFailureText("DAEMON_IDENTITY_UNSAFE"), "背景服務的身分檔（.pi-paseo-owner.json）權限太寬，常見於舊版留下的檔案；外掛為了安全不接手這個服務。請更新 Agent Connect 外掛，或把該檔權限改成只有本人可讀寫（600）。（代碼 DAEMON_IDENTITY_UNSAFE）");
++  assert.equal(paseoFailureText("PROVIDER_SOMETHING"), "AI 工具回報錯誤。（代碼 PROVIDER_SOMETHING）");
++  assert.equal(paseoFailureText("OMNIGENT_GATEWAY_DOWN"), "Omnigent 閘道設定有問題。（代碼 OMNIGENT_GATEWAY_DOWN）");
++  assert.equal(paseoFailureText("DAEMON_NEW_CODE"), "外掛回報錯誤（代碼 DAEMON_NEW_CODE），請查看外掛紀錄。");
++  for (const value of [undefined, "", "enoent", "<b>x</b>"]) assert.equal(paseoFailureText(value), "");
++});
 diff --git a/lib/paseo-ui.ts b/lib/paseo-ui.ts
 new file mode 100644
-index 0000000..1869d64
+index 0000000..7403360
 --- /dev/null
 +++ b/lib/paseo-ui.ts
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,232 @@
 +export const PASEO_PROVIDERS = [{ id: "claude", label: "Claude Code" }, { id: "codex", label: "Codex" }, { id: "pi", label: "Pi" }, { id: "antigravity", label: "Antigravity（Paseo 預設 Full access；請選 Default 才逐項請求許可）" }] as const;
 +
 +/** Fixed official apps; no caller-provided origins receive pairing material. */
@@ -5125,7 +5294,63 @@ index 0000000..1869d64
 +  providers?: PaseoProviderStatus[];
 +  configuration?: { name?: string; target?: ConnectionTarget; agentCollaboration?: boolean };
 +  selectedTarget?: ConnectionTarget; activeTarget?: ConnectionTarget; configurationPending?: boolean;
++  errorCode?: string; errorAt?: string;
 +};
++
++// Why the plugin's last start failed (state.lastError, or diagnosticCode while the phase is error). Only the plugin's
++// own codes pass: the listed ones and its code families. A Node or system code (ENOENT, EACCES, ERR_*, SIG*) becomes
++// RUNTIME_FAILED, the plugin's own catch-all; nothing but the code and its time leaves the server.
++const PASEO_ERROR_CODES = new Set(["RESTART_REQUIRED", "CONFIGURATION_PENDING", "VERSION_MISMATCH", "SERVICE_DISABLED", "PERMISSION_REQUIRED",
++  "WEB_UI_MISSING", "ROLLBACK", "OPERATION_FAILED", "INVALID_CONNECTION_TARGET"]);
++const PASEO_ERROR_FAMILIES = /^(?:DAEMON|PROVIDER|CONFIG|RUNTIME|STATE|LOCK|COMMAND|NPM|NODE|PORT|PS|PID_LOCK|SMART_TASKS|OMNIGENT_GATEWAY|TERMINAL|RELEASES?|UNSAFE|PAIRING|WORKSPACE)_[A-Z0-9_]+$/;
++export function paseoErrorCode(value: unknown): string | undefined {
++  if (typeof value !== "string" || !/^[A-Z][A-Z0-9_]{2,63}$/.test(value)) return undefined;
++  return PASEO_ERROR_CODES.has(value) || PASEO_ERROR_FAMILIES.test(value) ? value : "RUNTIME_FAILED";
++}
++const PASEO_FAILURE_REASONS: Record<string, string> = {
++  DAEMON_IDENTITY_UNSAFE: "背景服務的身分檔（.pi-paseo-owner.json）權限太寬，常見於舊版留下的檔案；外掛為了安全不接手這個服務。請更新 Agent Connect 外掛，或把該檔權限改成只有本人可讀寫（600）。",
++  DAEMON_IDENTITY_UNVERIFIABLE: "無法確認背景服務的身分，外掛為了安全不接手這個服務。請停止服務後再啟動一次。",
++  DAEMON_NOT_OWNED: "背景服務不是目前的使用者啟動的，外掛不會接手它。",
++  RUNTIME_NOT_OWNED: "服務的程式檔不屬於目前的使用者，外掛不會使用它。",
++  DAEMON_UNREACHABLE: "背景服務已啟動，但沒有回應。",
++  DAEMON_REQUEST_TIMEOUT: "背景服務回應逾時。",
++  DAEMON_STATE_CHANGED: "啟動途中，背景服務的狀態被其他操作改變了。",
++  DAEMON_TRANSITION_UNVERIFIED: "無法確認背景服務已完成切換。",
++  RESTART_REQUIRED: "服務需要重新啟動才能套用變更。",
++  CONFIGURATION_PENDING: "連線標的已變更，但尚未套用。",
++  CONFIG_CORRUPT: "Paseo 設定檔已損壞，外掛不會覆寫它。",
++  CONFIG_INVALID: "Paseo 設定檔內容無效，外掛不會覆寫它。",
++  CONFIG_INCOMPATIBLE: "Paseo 設定檔的版本不相容，外掛不會覆寫它。",
++  NODE_VERSION_UNSUPPORTED: "這台主機的 Node.js 版本不受支援。",
++  PORT_UNAVAILABLE: "背景服務需要的連接埠已被占用。",
++  NPM_UNAVAILABLE: "找不到 npm，無法準備服務需要的程式。",
++  PROVIDER_INSTALL_FAILED: "無法安裝 AI 工具需要的程式。",
++  PROVIDER_AUTH_REQUIRED: "AI 工具尚未登入，請先完成該工具的官方登入。",
++  PROVIDER_RATE_LIMITED: "AI 服務暫時限制請求次數，請稍後再試。",
++  PROVIDER_QUOTA_EXHAUSTED: "AI 帳號的額度已用完。",
++  PROVIDER_BILLING_REQUIRED: "AI 帳號需要先設定付款方式。",
++  PROVIDER_TIMEOUT: "AI 工具回應逾時。",
++  PROVIDER_LAUNCH_FAILED: "AI 工具無法啟動。",
++  PROVIDER_VERSION_MISMATCH: "AI 工具的版本與服務不相容。",
++  STATE_CORRUPT: "外掛的狀態檔已損壞。",
++  LOCK_BUSY: "另有服務操作正在處理。", RUNTIME_BUSY: "另有服務操作正在處理。", STATE_BUSY: "另有服務操作正在處理。",
++  UNSAFE_SYMLINK: "服務資料夾裡有不安全的連結，外掛為了安全而停止。",
++  UNSAFE_LOCK: "服務的鎖定檔不安全，外掛為了安全而停止。",
++  RELEASES_UNSAFE: "服務版本資料夾的權限不安全，外掛為了安全而停止。",
++  COMMAND_TIMEOUT: "啟動步驟逾時。",
++  COMMAND_UNAVAILABLE: "缺少啟動服務需要的指令。",
++  COMMAND_FAILED: "啟動服務的指令執行失敗。",
++  PS_UNAVAILABLE: "系統沒有可用的 ps 指令，無法確認背景服務。",
++  PS_INCOMPATIBLE: "系統的 ps 指令格式不相容，無法確認背景服務。",
++  RUNTIME_FAILED: "外掛回報了一般錯誤。",
++};
++/** A plain reason with its code, or "" for a value that is not a plugin code. An unlisted code is shown as it is. */
++export function paseoFailureText(code: unknown): string {
++  if (typeof code !== "string" || !/^[A-Z][A-Z0-9_]{2,63}$/.test(code)) return "";
++  const reason = PASEO_FAILURE_REASONS[code] || (code.startsWith("PROVIDER_") ? "AI 工具回報錯誤。"
++    : code.startsWith("OMNIGENT_GATEWAY_") ? "Omnigent 閘道設定有問題。" : "");
++  return reason ? `${reason}（代碼 ${code}）` : `外掛回報錯誤（代碼 ${code}），請查看外掛紀錄。`;
++}
 +
 +/** Only named public fields cross the UI boundary; state and pairing never do. */
 +export function paseoPublicStatus(input: unknown): PaseoPublicStatus {
@@ -5176,6 +5401,16 @@ index 0000000..1869d64
 +  if (isConnectionTarget(value.selectedTarget)) result.selectedTarget = value.selectedTarget;
 +  if (isConnectionTarget(value.activeTarget)) result.activeTarget = value.activeTarget;
 +  if (typeof value.configurationPending === "boolean") result.configurationPending = value.configurationPending;
++  // The raw host status carries state.lastError; this projection's own output carries errorCode/errorAt, so the
++  // browser can project the route's answer again without losing them.
++  const lastError = record(record(value.state).lastError);
++  const stateCode = paseoErrorCode(lastError.code), ownCode = paseoErrorCode(value.errorCode);
++  const errorCode = stateCode ?? ownCode ?? (value.phase === "error" ? paseoErrorCode(value.diagnosticCode) : undefined);
++  if (errorCode) {
++    result.errorCode = errorCode;
++    const at = stateCode ? timestamp(lastError.at) : ownCode ? timestamp(value.errorAt) : undefined;
++    if (at) result.errorAt = at;
++  }
 +  return result;
 +}
 +
@@ -5421,7 +5656,7 @@ index 5367458..a87c846 100644
    // MCP works without a project; its selection then lives under the bare name,
    // which no project key (always an array) can collide with.
 diff --git a/package-lock.json b/package-lock.json
-index f5926cf..422949c 100644
+index f5926cf..8d2d76e 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -10,20 +10,21 @@
@@ -5454,7 +5689,7 @@ index f5926cf..422949c 100644
          "web-push": "^3.6.7"
        },
        "bin": {
-@@ -42,7 +43,7 @@
+@@ -42,10 +43,10 @@
          "@types/web-push": "^3.6.4",
          "ansi_up": "^6.0.6",
          "eslint": "^9",
@@ -5462,7 +5697,11 @@ index f5926cf..422949c 100644
 +        "eslint-config-next": "16.4.6",
          "jiti": "^2.7.0",
          "katex": "^0.16.47",
-         "mammoth": "^1.12.0",
+-        "mammoth": "^1.12.0",
++        "mammoth": "1.12.3",
+         "mermaid": "^11.16.1",
+         "playwright": "^1.62.1",
+         "postcss": "^8.5.26",
 @@ -92,9 +93,9 @@
        }
      },
@@ -5758,16 +5997,10 @@ index f5926cf..422949c 100644
          "chalk": "6.0.0",
          "cross-spawn": "7.0.6",
          "diff": "8.0.4",
-@@ -840,1904 +852,101 @@
-         "yaml": "2.9.0"
-       },
-       "bin": {
--        "pi": "dist/bundle/cli.js"
--      },
--      "engines": {
--        "node": ">=22.19.0"
--      }
--    },
+@@ -846,1898 +858,95 @@
+         "node": ">=22.19.0"
+       }
+     },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/@anthropic-ai/sdk": {
 -      "version": "0.124.0",
 -      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.124.0.tgz",
@@ -6010,7 +6243,12 @@ index f5926cf..422949c 100644
 -      "engines": {
 -        "node": ">=20.0.0"
 -      }
--    },
++    "node_modules/@earendil-works/pi-coding-agent/node_modules/@silvia-odwyer/photon-node": {
++      "version": "0.3.4",
++      "resolved": "https://registry.npmjs.org/@silvia-odwyer/photon-node/-/photon-node-0.3.4.tgz",
++      "integrity": "sha512-bnly4BKB3KDTFxrUIcgCLbaeVVS8lrAkri1pEzskpmxu9MdfGQTy8b8EgcD83ywD3RPMsIulY8xJH5Awa+t9fA==",
++      "license": "Apache-2.0"
+     },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/@aws-sdk/middleware-eventstream": {
 -      "version": "3.972.29",
 -      "resolved": "https://registry.npmjs.org/@aws-sdk/middleware-eventstream/-/middleware-eventstream-3.972.29.tgz",
@@ -6022,7 +6260,12 @@ index f5926cf..422949c 100644
 -        "@smithy/types": "^4.17.2",
 -        "tslib": "^2.6.2"
 -      },
--      "engines": {
++    "node_modules/@earendil-works/pi-coding-agent/node_modules/chalk": {
++      "version": "6.0.0",
++      "resolved": "https://registry.npmjs.org/chalk/-/chalk-6.0.0.tgz",
++      "integrity": "sha512-2uNTXIuTTxk7ciZgAU1BQcgnchcG0xXnrs6jzkQfj9SsRa9M2s5zE8WT96hS6KmG4MzWHSrvH43DF1m4XRkrFg==",
++      "license": "MIT",
+       "engines": {
 -        "node": ">=20.0.0"
 -      }
 -    },
@@ -6039,11 +6282,14 @@ index f5926cf..422949c 100644
 -        "@smithy/signature-v4": "^5.6.12",
 -        "@smithy/types": "^4.17.2",
 -        "tslib": "^2.6.2"
--      },
++        "node": ">=22"
+       },
 -      "engines": {
 -        "node": ">= 14.0.0"
--      }
--    },
++      "funding": {
++        "url": "https://github.com/chalk/chalk?sponsor=1"
+       }
+     },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/@aws-sdk/nested-clients": {
 -      "version": "3.997.44",
 -      "resolved": "https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.997.44.tgz",
@@ -6059,7 +6305,12 @@ index f5926cf..422949c 100644
 -        "@smithy/types": "^4.17.2",
 -        "tslib": "^2.6.2"
 -      },
--      "engines": {
++    "node_modules/@earendil-works/pi-coding-agent/node_modules/diff": {
++      "version": "8.0.4",
++      "resolved": "https://registry.npmjs.org/diff/-/diff-8.0.4.tgz",
++      "integrity": "sha512-DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw==",
++      "license": "BSD-3-Clause",
+       "engines": {
 -        "node": ">=20.0.0"
 -      }
 -    },
@@ -7554,34 +7805,19 @@ index f5926cf..422949c 100644
 -      "license": "MIT",
 -      "dependencies": {
 -        "shebang-regex": "^3.0.0"
-+        "pi": "dist/bundle/cli.js"
-       },
-       "engines": {
+-      },
+-      "engines": {
 -        "node": ">=8"
-+        "node": ">=22.19.0"
-       }
-     },
+-      }
+-    },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/shebang-regex": {
 -      "version": "3.0.0",
 -      "resolved": "https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz",
 -      "integrity": "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==",
-+    "node_modules/@earendil-works/pi-coding-agent/node_modules/@silvia-odwyer/photon-node": {
-+      "version": "0.3.4",
-+      "resolved": "https://registry.npmjs.org/@silvia-odwyer/photon-node/-/photon-node-0.3.4.tgz",
-+      "integrity": "sha512-bnly4BKB3KDTFxrUIcgCLbaeVVS8lrAkri1pEzskpmxu9MdfGQTy8b8EgcD83ywD3RPMsIulY8xJH5Awa+t9fA==",
-+      "license": "Apache-2.0"
-+    },
-+    "node_modules/@earendil-works/pi-coding-agent/node_modules/chalk": {
-+      "version": "6.0.0",
-+      "resolved": "https://registry.npmjs.org/chalk/-/chalk-6.0.0.tgz",
-+      "integrity": "sha512-2uNTXIuTTxk7ciZgAU1BQcgnchcG0xXnrs6jzkQfj9SsRa9M2s5zE8WT96hS6KmG4MzWHSrvH43DF1m4XRkrFg==",
-       "license": "MIT",
-       "engines": {
+-      "license": "MIT",
+-      "engines": {
 -        "node": ">=8"
-+        "node": ">=22"
-+      },
-+      "funding": {
-+        "url": "https://github.com/chalk/chalk?sponsor=1"
++        "node": ">=0.3.1"
        }
      },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/signal-exit": {
@@ -7589,22 +7825,32 @@ index f5926cf..422949c 100644
 -      "resolved": "https://registry.npmjs.org/signal-exit/-/signal-exit-3.0.7.tgz",
 -      "integrity": "sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==",
 -      "license": "ISC"
--    },
++    "node_modules/@earendil-works/pi-coding-agent/node_modules/grok-mermaid": {
++      "version": "0.2.3",
++      "resolved": "https://registry.npmjs.org/grok-mermaid/-/grok-mermaid-0.2.3.tgz",
++      "integrity": "sha512-/4KopAbsjvuRP9MdPtlDjOHUmUVEohOX73JNcsWpzAtFxh+bq5+Dhb6gzvRieLDwIPQIR3/vy8V1NNTuz4Zsmg==",
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=18"
++      }
+     },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/standardwebhooks": {
 -      "version": "1.1.1",
 -      "resolved": "https://registry.npmjs.org/standardwebhooks/-/standardwebhooks-1.1.1.tgz",
 -      "integrity": "sha512-bCbX9ZEyFkWPsRz7Bl3NuQUJohmwGSev/yhr7vhaGPlc4AfIrspIRa6cPTBuI1ItmrTDJ4d/S2hCsfe4+vQGnQ==",
 -      "license": "MIT",
--      "dependencies": {
++    "node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info": {
++      "version": "9.0.3",
++      "resolved": "https://registry.npmjs.org/hosted-git-info/-/hosted-git-info-9.0.3.tgz",
++      "integrity": "sha512-Hc+ghLoSt6QaYZUv0WBiIvmMDZuZZ7oaDvdH8MbfOO4lOsxdXLEvuC6ePoGs9H1X9oCLyq6+NVN0MKqD+ydxyg==",
++      "license": "ISC",
+       "dependencies": {
 -        "@stablelib/base64": "^1.0.0",
 -        "fast-sha256": "^1.3.0"
-+    "node_modules/@earendil-works/pi-coding-agent/node_modules/diff": {
-+      "version": "8.0.4",
-+      "resolved": "https://registry.npmjs.org/diff/-/diff-8.0.4.tgz",
-+      "integrity": "sha512-DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw==",
-+      "license": "BSD-3-Clause",
++        "lru-cache": "^11.1.0"
++      },
 +      "engines": {
-+        "node": ">=0.3.1"
++        "node": "^20.17.0 || >=22.9.0"
        }
      },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/ts-algebra": {
@@ -7618,32 +7864,13 @@ index f5926cf..422949c 100644
 -      "resolved": "https://registry.npmjs.org/tslib/-/tslib-2.8.1.tgz",
 -      "integrity": "sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==",
 -      "license": "0BSD"
-+    "node_modules/@earendil-works/pi-coding-agent/node_modules/grok-mermaid": {
-+      "version": "0.2.3",
-+      "resolved": "https://registry.npmjs.org/grok-mermaid/-/grok-mermaid-0.2.3.tgz",
-+      "integrity": "sha512-/4KopAbsjvuRP9MdPtlDjOHUmUVEohOX73JNcsWpzAtFxh+bq5+Dhb6gzvRieLDwIPQIR3/vy8V1NNTuz4Zsmg==",
-+      "license": "Apache-2.0",
-+      "engines": {
-+        "node": ">=18"
-+      }
-     },
+-    },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/typebox": {
 -      "version": "1.3.27",
 -      "resolved": "https://registry.npmjs.org/typebox/-/typebox-1.3.27.tgz",
 -      "integrity": "sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA==",
 -      "license": "MIT"
-+    "node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info": {
-+      "version": "9.0.3",
-+      "resolved": "https://registry.npmjs.org/hosted-git-info/-/hosted-git-info-9.0.3.tgz",
-+      "integrity": "sha512-Hc+ghLoSt6QaYZUv0WBiIvmMDZuZZ7oaDvdH8MbfOO4lOsxdXLEvuC6ePoGs9H1X9oCLyq6+NVN0MKqD+ydxyg==",
-+      "license": "ISC",
-+      "dependencies": {
-+        "lru-cache": "^11.1.0"
-+      },
-+      "engines": {
-+        "node": "^20.17.0 || >=22.9.0"
-+      }
-     },
+-    },
 -    "node_modules/@earendil-works/pi-coding-agent/node_modules/undici": {
 -      "version": "8.10.2",
 -      "resolved": "https://registry.npmjs.org/undici/-/undici-8.10.2.tgz",
@@ -8508,7 +8735,46 @@ index f5926cf..422949c 100644
        "dev": true,
        "license": "ISC"
      },
-@@ -7291,21 +5475,21 @@
+@@ -7006,13 +5190,13 @@
+       }
+     },
+     "node_modules/entities": {
+-      "version": "6.0.1",
+-      "resolved": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
+-      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
++      "version": "9.0.0",
++      "resolved": "https://registry.npmjs.org/entities/-/entities-9.0.0.tgz",
++      "integrity": "sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==",
+       "dev": true,
+       "license": "BSD-2-Clause",
+       "engines": {
+-        "node": ">=0.12"
++        "node": ">=20.19.0"
+       },
+       "funding": {
+         "url": "https://github.com/fb55/entities?sponsor=1"
+@@ -7197,14 +5381,16 @@
+       }
+     },
+     "node_modules/es-toolkit": {
+-      "version": "1.46.1",
+-      "resolved": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.46.1.tgz",
+-      "integrity": "sha512-5eNtXOs3tbfxXOj04tjjseeWkRWaoCjdEI+96DgwzZoe6c9juL49pXlzAFTI72aWC9Y8p7168g6XIKjh7k6pyQ==",
++      "version": "1.53.1",
++      "resolved": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.53.1.tgz",
++      "integrity": "sha512-VhMc6IXmexu8iYFfL2aaAww6IvJTdHlqBLruLoEUs33YD4IcP5DdZcLOybMsMmmLsiy1c8PsiLsrM0DdIuuRUA==",
+       "dev": true,
+       "license": "MIT",
+       "workspaces": [
+         "docs",
+-        "benchmarks"
++        "benchmarks",
++        "tests/types",
++        "tests/browser-compat"
+       ]
+     },
+     "node_modules/escalade": {
+@@ -7291,21 +5477,21 @@
        }
      },
      "node_modules/eslint-config-next": {
@@ -8536,7 +8802,7 @@ index f5926cf..422949c 100644
        },
        "peerDependencies": {
          "eslint": ">=9.0.0",
-@@ -7317,24 +5501,6 @@
+@@ -7317,24 +5503,6 @@
          }
        }
      },
@@ -8561,7 +8827,7 @@ index f5926cf..422949c 100644
      "node_modules/eslint-config-next/node_modules/eslint-import-resolver-typescript": {
        "version": "3.10.1",
        "resolved": "https://registry.npmjs.org/eslint-import-resolver-typescript/-/eslint-import-resolver-typescript-3.10.1.tgz",
-@@ -7477,26 +5643,6 @@
+@@ -7477,26 +5645,6 @@
          "eslint": "^3 || ^4 || ^5 || ^6 || ^7 || ^8 || ^9.7"
        }
      },
@@ -8588,7 +8854,7 @@ index f5926cf..422949c 100644
      "node_modules/eslint-config-next/node_modules/minimatch": {
        "version": "3.1.5",
        "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-3.1.5.tgz",
-@@ -7594,6 +5740,26 @@
+@@ -7594,6 +5742,26 @@
          "ms": "^2.1.1"
        }
      },
@@ -8615,7 +8881,7 @@ index f5926cf..422949c 100644
      "node_modules/eslint-scope": {
        "version": "8.4.0",
        "resolved": "https://registry.npmjs.org/eslint-scope/-/eslint-scope-8.4.0.tgz",
-@@ -7641,24 +5807,6 @@
+@@ -7641,24 +5809,6 @@
          "url": "https://github.com/sponsors/epoberezkin"
        }
      },
@@ -8640,7 +8906,90 @@ index f5926cf..422949c 100644
      "node_modules/eslint/node_modules/eslint-visitor-keys": {
        "version": "4.2.1",
        "resolved": "https://registry.npmjs.org/eslint-visitor-keys/-/eslint-visitor-keys-4.2.1.tgz",
-@@ -8638,7 +6786,6 @@
+@@ -8368,16 +6518,16 @@
+       }
+     },
+     "node_modules/hast-util-from-html": {
+-      "version": "2.0.3",
+-      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.0.3.tgz",
+-      "integrity": "sha512-CUSRHXyKjzHov8yKsQjGOElXy/3EKpyX56ELnkHH34vDVw1N1XSQ1ZcAvTyAPtGqLTuKP/uxM+aLkSPqF/EtMw==",
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.1.0.tgz",
++      "integrity": "sha512-873p9AuH93gBnATbH8rU3YvjTKxyrIeWd/M9tiLMzn3G82Os0xhQurctfnbYUSrDXoyjbJGpJ2qmTpefMw7ZaQ==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+         "@types/hast": "^3.0.0",
+         "devlop": "^1.1.0",
+         "hast-util-from-parse5": "^8.0.0",
+-        "parse5": "^7.0.0",
++        "parse5": "^8.0.0",
+         "vfile": "^6.0.0",
+         "vfile-message": "^4.0.0"
+       },
+@@ -8403,19 +6553,6 @@
+         "url": "https://opencollective.com/unified"
+       }
+     },
+-    "node_modules/hast-util-from-html/node_modules/parse5": {
+-      "version": "7.3.0",
+-      "resolved": "https://registry.npmjs.org/parse5/-/parse5-7.3.0.tgz",
+-      "integrity": "sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "entities": "^6.0.0"
+-      },
+-      "funding": {
+-        "url": "https://github.com/inikulin/parse5?sponsor=1"
+-      }
+-    },
+     "node_modules/hast-util-from-parse5": {
+       "version": "8.0.3",
+       "resolved": "https://registry.npmjs.org/hast-util-from-parse5/-/hast-util-from-parse5-8.0.3.tgz",
+@@ -8466,9 +6603,9 @@
+       }
+     },
+     "node_modules/hast-util-raw": {
+-      "version": "9.1.0",
+-      "resolved": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.1.0.tgz",
+-      "integrity": "sha512-Y8/SBAHkZGoNkpzqqfCldijcuUKh7/su31kEBp67cFY09Wy0mTRgtsLYsiIxMJxlu0f6AA5SUTbDR8K0rxnbUw==",
++      "version": "9.2.2",
++      "resolved": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.2.2.tgz",
++      "integrity": "sha512-JAT3l8Hv/HxrKo/6IyR5kz/5HYgrBHgT7NNTqFEQS+zngD8qVprN746bvWw2CdfIArPQBqJzCxMuJ5W7uCNd/g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+@@ -8479,7 +6616,7 @@
+         "hast-util-to-parse5": "^8.0.0",
+         "html-void-elements": "^3.0.0",
+         "mdast-util-to-hast": "^13.0.0",
+-        "parse5": "^7.0.0",
++        "parse5": "^8.1.0",
+         "unist-util-position": "^5.0.0",
+         "unist-util-visit": "^5.0.0",
+         "vfile": "^6.0.0",
+@@ -8491,19 +6628,6 @@
+         "url": "https://opencollective.com/unified"
+       }
+     },
+-    "node_modules/hast-util-raw/node_modules/parse5": {
+-      "version": "7.3.0",
+-      "resolved": "https://registry.npmjs.org/parse5/-/parse5-7.3.0.tgz",
+-      "integrity": "sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "entities": "^6.0.0"
+-      },
+-      "funding": {
+-        "url": "https://github.com/inikulin/parse5?sponsor=1"
+-      }
+-    },
+     "node_modules/hast-util-sanitize": {
+       "version": "5.0.2",
+       "resolved": "https://registry.npmjs.org/hast-util-sanitize/-/hast-util-sanitize-5.0.2.tgz",
+@@ -8638,7 +6762,6 @@
        "version": "10.7.3",
        "resolved": "https://registry.npmjs.org/highlight.js/-/highlight.js-10.7.3.tgz",
        "integrity": "sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A==",
@@ -8648,7 +8997,7 @@ index f5926cf..422949c 100644
        "license": "BSD-3-Clause",
        "engines": {
          "node": "*"
-@@ -8735,6 +6882,7 @@
+@@ -8735,6 +6858,7 @@
        "version": "5.3.2",
        "resolved": "https://registry.npmjs.org/ignore/-/ignore-5.3.2.tgz",
        "integrity": "sha512-hsBTNUqQTDwkWtcdYI2i06Y/nUBEsNEDJKjWdigLvegy8kDuJAS8uRlpkkcQpyEXL0Z/pjDy5HBmMjRCJ2gq+g==",
@@ -8656,7 +9005,7 @@ index f5926cf..422949c 100644
        "license": "MIT",
        "engines": {
          "node": ">= 4"
-@@ -9310,7 +7458,6 @@
+@@ -9310,7 +7434,6 @@
        "version": "2.7.0",
        "resolved": "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz",
        "integrity": "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==",
@@ -8664,7 +9013,7 @@ index f5926cf..422949c 100644
        "license": "MIT",
        "bin": {
          "jiti": "lib/jiti-cli.mjs"
-@@ -9324,9 +7471,9 @@
+@@ -9324,9 +7447,9 @@
        "license": "MIT"
      },
      "node_modules/js-yaml": {
@@ -8677,7 +9026,7 @@ index f5926cf..422949c 100644
        "funding": [
          {
            "type": "github",
-@@ -9339,12 +7486,28 @@
+@@ -9339,12 +7462,28 @@
        ],
        "license": "MIT",
        "dependencies": {
@@ -8707,7 +9056,20 @@ index f5926cf..422949c 100644
      "node_modules/jsesc": {
        "version": "3.1.0",
        "resolved": "https://registry.npmjs.org/jsesc/-/jsesc-3.1.0.tgz",
-@@ -9967,6 +8130,18 @@
+@@ -9910,9 +8049,9 @@
+       }
+     },
+     "node_modules/mammoth": {
+-      "version": "1.12.0",
+-      "resolved": "https://registry.npmjs.org/mammoth/-/mammoth-1.12.0.tgz",
+-      "integrity": "sha512-cwnK1RIcRdDMi2HRx2EXGYlxqIEh0Oo3bLhorgnsVJi2UkbX1+jKxuBNR9PC5+JaX7EkmJxFPmo6mjLpqShI2w==",
++      "version": "1.12.3",
++      "resolved": "https://registry.npmjs.org/mammoth/-/mammoth-1.12.3.tgz",
++      "integrity": "sha512-kkv2MrSFk3f/w3uLsz4FG/91LdWp2j+qmp7AjG2v7w2xgX5YDxiaFlaWourXrXtyUR6335+9guyIlPBnhHLvKw==",
+       "dev": true,
+       "license": "BSD-2-Clause",
+       "dependencies": {
+@@ -9967,6 +8106,18 @@
          "node": ">= 20"
        }
      },
@@ -8726,7 +9088,7 @@ index f5926cf..422949c 100644
      "node_modules/math-intrinsics": {
        "version": "1.1.0",
        "resolved": "https://registry.npmjs.org/math-intrinsics/-/math-intrinsics-1.1.0.tgz",
-@@ -11142,12 +9317,12 @@
+@@ -11142,12 +9293,12 @@
        "license": "MIT"
      },
      "node_modules/next": {
@@ -8743,7 +9105,7 @@ index f5926cf..422949c 100644
          "@swc/helpers": "0.5.23",
          "baseline-browser-mapping": "^2.9.19",
          "caniuse-lite": "^1.0.30001579",
-@@ -11161,15 +9336,15 @@
+@@ -11161,15 +9312,15 @@
          "node": ">=20.9.0"
        },
        "optionalDependencies": {
@@ -8768,7 +9130,7 @@ index f5926cf..422949c 100644
        },
        "peerDependencies": {
          "@opentelemetry/api": "^1.1.0",
-@@ -11306,9 +9481,9 @@
+@@ -11306,9 +9457,9 @@
        }
      },
      "node_modules/node-releases": {
@@ -8781,7 +9143,27 @@ index f5926cf..422949c 100644
        "dev": true,
        "license": "MIT",
        "engines": {
-@@ -11931,6 +10106,12 @@
+@@ -11617,6 +9768,19 @@
+       "dev": true,
+       "license": "MIT"
+     },
++    "node_modules/parse5": {
++      "version": "8.1.1",
++      "resolved": "https://registry.npmjs.org/parse5/-/parse5-8.1.1.tgz",
++      "integrity": "sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "entities": "^9.0.0"
++      },
++      "funding": {
++        "url": "https://github.com/inikulin/parse5?sponsor=1"
++      }
++    },
+     "node_modules/partial-json": {
+       "version": "0.1.7",
+       "resolved": "https://registry.npmjs.org/partial-json/-/partial-json-0.1.7.tgz",
+@@ -11931,6 +10095,12 @@
        ],
        "license": "MIT"
      },
@@ -8794,7 +9176,7 @@ index f5926cf..422949c 100644
      "node_modules/react": {
        "version": "19.2.4",
        "resolved": "https://registry.npmjs.org/react/-/react-19.2.4.tgz",
-@@ -12454,9 +10635,9 @@
+@@ -12454,9 +10624,9 @@
        "license": "MIT"
      },
      "node_modules/semver": {
@@ -8807,7 +9189,7 @@ index f5926cf..422949c 100644
        "license": "ISC",
        "bin": {
          "semver": "bin/semver.js"
-@@ -12522,9 +10703,9 @@
+@@ -12522,9 +10692,9 @@
        "license": "MIT"
      },
      "node_modules/sharp": {
@@ -8820,7 +9202,7 @@ index f5926cf..422949c 100644
        "license": "Apache-2.0",
        "optional": true,
        "dependencies": {
-@@ -12539,31 +10720,31 @@
+@@ -12539,31 +10709,31 @@
          "url": "https://opencollective.com/libvips"
        },
        "optionalDependencies": {
@@ -8877,7 +9259,7 @@ index f5926cf..422949c 100644
        },
        "peerDependenciesMeta": {
          "@types/node": {
-@@ -12675,9 +10856,9 @@
+@@ -12675,9 +10845,9 @@
        "license": "ISC"
      },
      "node_modules/source-map-js": {
@@ -8890,7 +9272,7 @@ index f5926cf..422949c 100644
        "license": "BSD-3-Clause",
        "engines": {
          "node": ">=0.10.0"
-@@ -13307,9 +11488,9 @@
+@@ -13307,9 +11477,9 @@
        "license": "MIT"
      },
      "node_modules/undici": {
@@ -8903,7 +9285,7 @@ index f5926cf..422949c 100644
        "license": "MIT",
        "engines": {
          "node": ">=22.19.0"
-@@ -13480,9 +11661,9 @@
+@@ -13480,9 +11650,9 @@
        }
      },
      "node_modules/update-browserslist-db": {
@@ -8916,7 +9298,7 @@ index f5926cf..422949c 100644
        "dev": true,
        "funding": [
          {
-@@ -13726,9 +11907,9 @@
+@@ -13726,9 +11896,9 @@
        }
      },
      "node_modules/ws": {
@@ -8929,7 +9311,7 @@ index f5926cf..422949c 100644
        "license": "MIT",
        "engines": {
          "node": ">=10.0.0"
-@@ -13777,9 +11958,9 @@
+@@ -13777,9 +11947,9 @@
        }
      },
      "node_modules/zod": {
@@ -8943,7 +9325,7 @@ index f5926cf..422949c 100644
        "license": "MIT",
        "funding": {
 diff --git a/package.json b/package.json
-index e1e903c..f48c727 100644
+index e1e903c..c24537d 100644
 --- a/package.json
 +++ b/package.json
 @@ -48,20 +48,21 @@
@@ -8976,7 +9358,7 @@ index e1e903c..f48c727 100644
      "web-push": "^3.6.7"
    },
    "devDependencies": {
-@@ -77,7 +78,7 @@
+@@ -77,10 +78,10 @@
      "@types/web-push": "^3.6.4",
      "ansi_up": "^6.0.6",
      "eslint": "^9",
@@ -8984,8 +9366,12 @@ index e1e903c..f48c727 100644
 +    "eslint-config-next": "16.4.6",
      "jiti": "^2.7.0",
      "katex": "^0.16.47",
-     "mammoth": "^1.12.0",
-@@ -94,5 +95,27 @@
+-    "mammoth": "^1.12.0",
++    "mammoth": "1.12.3",
+     "mermaid": "^11.16.1",
+     "playwright": "^1.62.1",
+     "postcss": "^8.5.26",
+@@ -94,5 +95,31 @@
      "remark-math": "^6.0.0",
      "tailwindcss": "^4.2.2",
      "typescript": "^5"
@@ -9010,7 +9396,11 @@ index e1e903c..f48c727 100644
 +      "brace-expansion": "5.0.12"
 +    },
 +    "cross-spawn": "7.1.2",
-+    "ws": "8.23.1"
++    "ws": "8.23.1",
++    "es-toolkit": "1.53.1",
++    "hast-util-raw": "9.2.2",
++    "hast-util-from-html": "2.1.0",
++    "parse5": "8.1.1"
    }
  }
 diff --git a/proxy.ts b/proxy.ts

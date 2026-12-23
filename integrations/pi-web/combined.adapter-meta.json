@@ -5,21 +5,24 @@
   "piWebVersion": "0.10.0",
   "paseo": {
     "packageName": "@woowtech/pi-paseo",
-    "packageVersion": "0.1.31-antigravity.0",
+    "packageVersion": "0.1.32-antigravity.0",
+    "compatiblePackageVersions": [
+      "0.1.31-antigravity.0"
+    ],
     "adapterPatchSha256": "f8149bcee246c1143b6d57231d437cbb8a697cef87a1fb45d46d437283e5f623"
   },
   "omnigent": {
     "packageName": "@woowtech/pi-omnigent-plugin",
-    "packageVersion": "0.3.47-antigravity.0",
-    "adapterPatchSha256": "99e185525addf0fd56466317481a3fb9b0835bfe0be97a0b8c2ee088206e1573"
+    "packageVersion": "0.3.48-antigravity.0",
+    "adapterPatchSha256": "a5c6eb26891f940a19f12d27e656d5f3a355cc5a031b6e3dd273c4ecb2031a5c"
   },
-  "patchSha256": "1f222f8ab68a96364d607bc4becc44c03c13a48c43efeb918b80dd97e745ef86",
+  "patchSha256": "a52afaebc3ede7a4196572640e5792bbaac66d59fc14485b9548dc438d1b125b",
   "draftProvenance": {
-    "sourceCommit": "860e7f51d2dbb6a958ef82a75017a63a1ec621a0",
-    "archiveSha256": "42669e9cf44e5ec32ddbcb2f7bef563458aac8a9d76050788ce7985d50740af0",
+    "sourceCommit": "d622b8e07092ba18c2bc1adc1a464d532c06bf79",
+    "archiveSha256": "c694b2db02e2d41bbbef1d985ce2427f8173a4c73961011b78e3e5d75f43cefa",
     "runtimeVersion": "0.18.1",
-    "runtimeRevision": "0.18.1-r1-0eab31a359a7",
-    "runtimeLockSha256": "0eab31a359a7707f1162d2a328371876ba89346b39c1cc20c25e0c898d529c6a",
+    "runtimeRevision": "0.18.1-r1-650ff47586d4",
+    "runtimeLockSha256": "650ff47586d46437f4c838fbd43af5b9c1b262109b1123ef0905ca5d3c3509d3",
     "status": "draft; consumer installation and real-device acceptance pending"
   },
   "settingsSections": [
