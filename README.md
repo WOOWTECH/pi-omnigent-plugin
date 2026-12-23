@@ -1,5 +1,7 @@
 # Pi Omnigent Plugin
 
+0.3.44 草稿：combined adapter 配對 Agent Connect 0.1.29，也接受 adapter patch 相同的 0.1.28（`compatiblePackageVersions`，兩者 adapter SHA-256 都是 `22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`），其他版本一律拒絕；兩份 Pi Web 補丁固定 12-22 公告的高風險修正版，外掛程式碼與 0.3.43 相同。細節見 CHANGELOG 與 docs/agent-connect-rollout.md。
+
 0.3.43 正式版：combined adapter 精確固定 Agent Connect 0.1.28（source `5f93b865a63a64bbacbdd9a0401c96575d726111`，archive SHA-256 `da94791ed9dad247766b5e2821736726926e78a1e747c0b90df2dbfc207f59e0`），adapter SHA-256 `22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`（和 0.1.27 相同，combined patch 不變）；Agent Connect 0.1.28 使用官方 Paseo 0.18.1（runtime `0.18.1-r1-5c179b2ea977`）。程式碼和 0.3.42 相同，只換配對的 Agent Connect 版本；主機要兩個套件一起換，退回也要一起退回 0.3.42＋0.1.27。
 
 0.3.38 發布準備：Agent Connect 改為搭配 `@woowtech/pi-paseo` 0.1.23，Paseo 選項改開官方網站 `app.paseo.sh`，不再附內建的 `/paseo-web` 網頁。

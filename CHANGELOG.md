@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.44 — draft
+
+All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
+
+- Pair Agent Connect 0.1.29 (official Paseo 0.18.1, runtime `0.18.1-r1-650ff47586d4`; draft source `d77453e83e6978670fdbeaabf925f31de31494c3`, archive SHA-256 `28bd7823255586989eeae59dddb43179edcfe62799e8e76cb6c01219763fa6b2`). Its `host/adapter.patch` is byte-identical to 0.1.28's (`22d3a604…`), so `combined.adapter-meta.json` keeps 0.1.28 in `paseo.compatiblePackageVersions`: hosts may update or roll back either package alone. The installer refuses every other version, including the Antigravity line (0.1.29-antigravity.0 to 0.1.32-antigravity.0) and 0.1.30, even with matching adapter bytes. The workflow's default Agent Connect ref points at the 0.1.29 source commit.
+- `npm audit --audit-level=high` failed from 2026-12-22. Both Pi Web adapter patches now pin `es-toolkit@1.53.1`, `hast-util-raw@9.2.2`, `hast-util-from-html@2.1.0`, `parse5@8.1.1` and `mammoth@1.12.3`, and take over the main line's pins for the SDK 1.4 graph: `cross-spawn@7.1.2` (critical), `ws@8.23.1`, `dompurify@3.5.1`, `semver@7.8.6` (root and inside `@earendil-works/pi-coding-agent`) and `minimatch@11.0.10`. The plugin's own lockfile gets `cross-spawn@7.1.2`, `ws@8.23.1`, `minimatch@11.0.10` and `semver@7.8.6` the same way. Adapter digests: `adapter.patch` `19b0751f…`, `combined.adapter.patch` `5762db12…`.
+- The fixture of the Pi Web test `lib/paseo-name.test.mjs` provides `PROVIDER_PACKAGES`, which Agent Connect 0.1.29 reads during activation; without it the test failed against the 0.1.29 source.
+- No plugin code change; the Omnigent pin stays 0.16.0.
+
 ## 0.3.43 — Stable
 
 - Pair Agent Connect 0.1.28, which runs the official Paseo 0.18.1 daemon (source `5f93b865a63a64bbacbdd9a0401c96575d726111`, archive SHA-256 `da94791ed9dad247766b5e2821736726926e78a1e747c0b90df2dbfc207f59e0`). The Agent Connect adapter patch is unchanged (`22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`), so the combined Pi Web adapter and its patch SHA-256 (`8d55d6824307023eed5ead7fa89080650d3981fae1746378db9a400fab8a9632`) are unchanged; only the paired package version moves.
