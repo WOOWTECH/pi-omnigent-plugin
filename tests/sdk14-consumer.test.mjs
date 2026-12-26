@@ -68,7 +68,7 @@ test('Pi Web SDK 1.11 reads the Omnigent package lifecycle with the secured depe
   t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
   const agentDir=path.join(home,'agent'),pkg=path.join(home,'plugin');
   fs.mkdirSync(pkg);
-  fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'@woowtech/pi-omnigent-plugin',version:'0.3.50-antigravity.0'}));
+  fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'@woowtech/pi-omnigent-plugin',version:'0.3.51-antigravity.0'}));
   const loc={home,agentDir,root:pkg};
   const env={HOME:home,PI_OMNIGENT_SDK_ROOT:web};
   const sdk=await loadPiSdk({loc,env});

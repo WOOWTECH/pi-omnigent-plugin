@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       paseo_ref:
-        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.33-antigravity.0 source'
+        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.34-antigravity.0 source'
         required: false
         type: string
   push:
@@ -203,9 +203,9 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
       # Draft only: consumer installation and real-device acceptance are pending.
-      # Agent Connect 0.1.33-antigravity.0, commit 77f08b6: the squash merge of WOOWTECH/pi-paseo-plugin#36 on main (same tree as its reviewed head cad9dfe; no GitHub Release);
+      # Agent Connect 0.1.34-antigravity.0, commit a82d0ea on pi-paseo-plugin main: the squash merge of WOOWTECH/pi-paseo-plugin#38 (head b23dfce, same tree; no GitHub Release);
       # keep equal to draftProvenance.sourceCommit and move both together.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '77f08b6ee04058b509edf1e74715d8db6b44c0a9' }}
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'a82d0eab36793855b80dbcc444548f67f76f7082' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
