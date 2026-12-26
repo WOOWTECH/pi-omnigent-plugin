@@ -1,5 +1,7 @@
 # Pi Omnigent Plugin
 
+0.3.45 維護版草稿（從 `v0.3.44` 出發）：只換配對的 Agent Connect，combined adapter 配對 Agent Connect 0.1.30（Pi SDK 只寫在 peerDependencies，Pi Web 0.25 不再跳出相依警告），也接受 adapter patch 相同的 0.1.29 和 0.1.28（`compatiblePackageVersions`，三者 adapter SHA-256 都是 `22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`），其他版本一律拒絕。Agent Connect 來源暫時是 draft PR WOOWTECH/pi-paseo-plugin#37 的 head `fff165830c520cc7c595064be093725b44753a5b`（打包 SHA-256 `1d2b00f4aa04c59b09e81d797a78e2679c0a7ce0d8931b498834d8582d7816f8`），發布時換成 `v0.1.30` tag 的 commit。兩份 Pi Web 補丁、外掛程式碼都和 0.3.44 相同。細節見 CHANGELOG 與 docs/agent-connect-rollout.md。
+
 0.3.44 草稿：combined adapter 配對 Agent Connect 0.1.29（tag `v0.1.29`＝`d6952702252477412e26e3ab7f3ee6bd8d892b7f`，發布檔 SHA-256 `49ac82a60d8ef0bcd71acb1ca822bcec83e80ac7a34f13e37ae1f0582715adb7`），也接受 adapter patch 相同的 0.1.28（`compatiblePackageVersions`，兩者 adapter SHA-256 都是 `22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`），其他版本一律拒絕；兩份 Pi Web 補丁固定 12-22 公告的高風險修正版，外掛程式碼與 0.3.43 相同。細節見 CHANGELOG 與 docs/agent-connect-rollout.md。
 
 0.3.43 正式版：combined adapter 精確固定 Agent Connect 0.1.28（source `5f93b865a63a64bbacbdd9a0401c96575d726111`，archive SHA-256 `da94791ed9dad247766b5e2821736726926e78a1e747c0b90df2dbfc207f59e0`），adapter SHA-256 `22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`（和 0.1.27 相同，combined patch 不變）；Agent Connect 0.1.28 使用官方 Paseo 0.18.1（runtime `0.18.1-r1-5c179b2ea977`）。程式碼和 0.3.42 相同，只換配對的 Agent Connect 版本；主機要兩個套件一起換，退回也要一起退回 0.3.42＋0.1.27。
