@@ -11,15 +11,17 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const sha = data => createHash('sha256').update(data).digest('hex');
 const shipped = JSON.parse(fs.readFileSync(path.join(root, 'integrations/pi-web/combined.adapter-meta.json'), 'utf8'));
 
-// Keep an exact, listed set for the Antigravity candidate: 0.1.32-antigravity.0, and 0.1.31-antigravity.0 whose
-// host/adapter.patch is byte-identical (f8149bce...), so either Agent Connect can be rolled back alone.
-test('the combined adapter pins exactly Agent Connect 0.1.32-antigravity.0 and accepts only 0.1.31-antigravity.0 besides', () => {
+// Keep an exact, listed set for the Antigravity candidate. Agent Connect 0.1.33-antigravity.0 is the first with a Pi Web
+// 0.25.0 host patch; every earlier package carries a 0.10.0 patch, so none of them is compatible and the list is empty.
+test('the combined adapter pins exactly Agent Connect 0.1.33-antigravity.0 on Pi Web 0.25.0 and accepts no other version', () => {
+  assert.equal(shipped.baseCommit, '167d493f94a52682f70fe63bbc918cd8792886b7');
+  assert.equal(shipped.piWebVersion, '0.25.0');
   assert.equal(shipped.paseo.packageName, '@woowtech/pi-paseo');
   assert.match(shipped.paseo.adapterPatchSha256, /^[a-f0-9]{64}$/);
-  assert.equal(shipped.paseo.adapterPatchSha256, 'f8149bcee246c1143b6d57231d437cbb8a697cef87a1fb45d46d437283e5f623');
-  assert.equal(shipped.paseo.packageVersion, '0.1.32-antigravity.0');
-  assert.equal(shipped.omnigent.packageVersion, '0.3.49-antigravity.0');
-  assert.deepEqual(shipped.paseo.compatiblePackageVersions, ['0.1.31-antigravity.0']);
+  assert.notEqual(shipped.paseo.adapterPatchSha256, 'f8149bcee246c1143b6d57231d437cbb8a697cef87a1fb45d46d437283e5f623', 'the 0.10.0 host patch of Agent Connect 0.1.31/0.1.32');
+  assert.equal(shipped.paseo.packageVersion, '0.1.33-antigravity.0');
+  assert.equal(shipped.omnigent.packageVersion, '0.3.50-antigravity.0');
+  assert.deepEqual(shipped.paseo.compatiblePackageVersions, []);
   assert.equal(shipped.paseo.compatibleAdapters, undefined);
 });
 
@@ -52,10 +54,10 @@ function packageWithPaseo(t, version) {
     run: async () => { throw passed; } });
 }
 
-for (const version of ['0.1.32-antigravity.0', '0.1.31-antigravity.0']) test(`the installer accepts Paseo ${version} with the shipped manifest`, async t => {
+for (const version of ['0.1.33-antigravity.0']) test(`the installer accepts Paseo ${version} with the shipped manifest`, async t => {
   await assert.rejects(packageWithPaseo(t, version), { code: 'GATE_PASSED' });
 });
 
-for (const version of ['0.1.13', '0.1.14', '0.1.15', '0.1.16', '0.1.17', '0.1.18', '0.1.19', '0.1.20', '0.1.21', '0.1.22', '0.1.23', '0.1.24', '0.1.25', '0.1.26', '0.1.27-rc.1', '0.1.27-rc.2', '0.1.27-rc.3', '0.1.27-rc.4', '0.1.27-rc.5', '0.1.27-rc.6', '0.1.27', '0.1.28', '0.1.29', '0.1.29-antigravity.0', '0.1.30-antigravity.0', '0.1.32', '0.1.33-antigravity.0']) test(`the installer refuses a runtime outside the exact combined candidate ${version} even with matching patch bytes`, async t => {
+for (const version of ['0.1.13', '0.1.14', '0.1.15', '0.1.16', '0.1.17', '0.1.18', '0.1.19', '0.1.20', '0.1.21', '0.1.22', '0.1.23', '0.1.24', '0.1.25', '0.1.26', '0.1.27-rc.1', '0.1.27-rc.2', '0.1.27-rc.3', '0.1.27-rc.4', '0.1.27-rc.5', '0.1.27-rc.6', '0.1.27', '0.1.28', '0.1.29', '0.1.29-antigravity.0', '0.1.30-antigravity.0', '0.1.31-antigravity.0', '0.1.32', '0.1.32-antigravity.0', '0.1.33', '0.1.34-antigravity.0']) test(`the installer refuses a runtime outside the exact combined candidate ${version} even with matching patch bytes`, async t => {
   await assert.rejects(packageWithPaseo(t, version), { code: 'COMBINED_ADAPTER_MISMATCH' });
 });

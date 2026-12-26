@@ -6,6 +6,14 @@ const NAME = /^[a-f0-9]{64}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{
 const HASH = /^[a-f0-9]{64}$/;
 const RECEIPT = '.pi-omnigent-web-install.json';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+// Every Pi Web base an install-ui release of this plugin has been built from. A host that upgrades the plugin keeps its
+// earlier build until the new one is active; that build must stay recognisable or cleanup-ui would never reclaim it.
+// The current base (bin/install-ui.mjs PI_WEB_BASE/PI_WEB_VERSION) must be listed; tests/ui-installer.test.mjs checks it.
+export const RETAINED_PI_WEB_BASES = Object.freeze([
+  Object.freeze({ baseCommit: '6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068', piWebVersion: '0.10.0' }),
+  Object.freeze({ baseCommit: '167d493f94a52682f70fe63bbc918cd8792886b7', piWebVersion: '0.25.0' }),
+]);
+const knownBase = receipt => RETAINED_PI_WEB_BASES.some(base => receipt.baseCommit === base.baseCommit && receipt.piWebVersion === base.piWebVersion);
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);
 
 // Only inspect installer-owned receipts/artifacts. Never resolve a link while
@@ -29,7 +37,7 @@ function managed(releases, name) {
     const receipt = JSON.parse(regularFile(dir, RECEIPT));
     if (receipt.schemaVersion !== 1 || receipt.key !== name.slice(0, 64) ||
         receipt.repository !== 'https://github.com/agegr/pi-web' ||
-        receipt.baseCommit !== '6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068' || receipt.piWebVersion !== '0.10.0' ||
+        !knownBase(receipt) ||
         !HASH.test(receipt.patchSha256) || !HASH.test(receipt.binSha256) || !HASH.test(receipt.lockSha256) ||
         !Number.isFinite(Date.parse(receipt.installedAt)) ||
         (receipt.activation !== undefined && receipt.activation !== 'complete')) return null;

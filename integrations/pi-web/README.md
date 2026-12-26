@@ -1,12 +1,15 @@
 # 原生 Omnigent 設定分頁
 
-固定上游：agegr/pi-web 0.10.0，commit 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068，MIT。
+固定上游：agegr/pi-web 0.25.0，commit 167d493f94a52682f70fe63bbc918cd8792886b7，MIT。（0.3.49-antigravity.0 以前固定 0.10.0，commit 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068。）
+
+0.3.50-antigravity.0 把兩份補丁改以 Pi Web 0.25.0 為基底重做，組合補丁只搭配 Agent Connect `0.1.33-antigravity.0`（第一個 host patch 以 0.25.0 為基底的版本），`compatiblePackageVersions` 為空，其他版本一律拒絕。上游已修好而拿掉的部分：`lib/json-response.*`（上游 c7be0e0 #1738 改由 Next 壓縮 JSON）、`app/api/sessions/runtime-route.test.mjs` 的改寫（同一修正）、`lib/codemode-settings.test.mjs` 與 `lib/enabled-models-runtime.test.mjs` 的 SDK 1.4 調整（0.25.0 的 SDK 1.11 測試已涵蓋）、`lib/rpc-manager.ts` 的 `clearExtensionUi` 與 `lib/omnigent-reload.test.mjs`（只有該測試使用）。重做的部分：設定分頁圖示移到 `components/SettingsSectionIcon.tsx`；首頁「Get Started」在 0.25.0 是步驟清單，Omnigent 提示改為清單下方一行 `#get-started-omnigent`；`/omnigent` 加進 proxy matcher，取得 Host／密碼檢查與 `frame-ancestors`；`app/api/plugins` 的輸入驗證與 no-store 保留，並認得 0.25.0 新增的 `disable-extension`／`enable-extension`；新增 ko／ru／ar 三語的 57 個 Omnigent 字串。三份補丁（單獨、組合、Agent Connect host）的 `package.json`／`package-lock.json` 逐位元組相同。
+
 
 0.3.49-antigravity.0 的組合補丁搭配 Agent Connect `0.1.32-antigravity.0`，也接受 adapter patch 逐位元組相同的 `0.1.31-antigravity.0`（`compatiblePackageVersions`），其他版本一律拒絕。兩份補丁另外固定 12-22 公告的高風險修正版：`es-toolkit@1.53.1`、`hast-util-raw@9.2.2`、`hast-util-from-html@2.1.0`、`parse5@8.1.1`（override）與 `mammoth@1.12.3`。組合補丁的「設定 → Agent Connect」在啟動中每秒查一次狀態（最長 120 秒、不重送），失敗時用外掛的錯誤代碼顯示白話原因；外掛回報 `running` 才算啟動完成（只看背景服務健康不算），所以「服務狀態」一列和「已確認就緒」同時更新，健康之後才失敗的啟動也不會先說就緒；狀態是失敗時，不論是否在追蹤啟動，「服務狀態」一列都帶原因；這些改動只在組合補丁裡，Agent Connect 套件自己的 `host/adapter.patch`（雜湊 `f8149bce…`）不變。
 
 0.3.47-antigravity.0 的組合補丁只搭配 Agent Connect `0.1.31-antigravity.0`。單獨與組合補丁都將 Pi Web 的直接依賴固定在 `semver@7.8.6`，並以 npm override 指定 `@earendil-works/pi-coding-agent@1.4.0` 使用同一版。SDK 發布的相依宣告仍為 `7.8.5`，鎖檔會保留這項宣告。其他需要 semver 6 的工具維持原版本。
 
-驗證時，請將兩份補丁分別套用到上述 commit 的乾淨副本。在各副本執行 `npm ci --ignore-scripts`，再執行 `PI_OMNIGENT_TEST_WEB="$PWD" node --test "$PLUGIN_ROOT/tests/sdk14-consumer.test.mjs"`，其中 `PLUGIN_ROOT` 指向本外掛的原始碼根目錄。測試會從 Pi Web 和 SDK 分別載入 semver，確認版本與解析路徑一致，並以暫存的假套件檢查 SDK 設定。
+驗證時，請將兩份補丁分別套用到上述 0.25.0 commit 的乾淨副本。在各副本執行 `npm ci --ignore-scripts`，再執行 `PI_OMNIGENT_TEST_WEB="$PWD" node --test "$PLUGIN_ROOT/tests/sdk14-consumer.test.mjs"`，其中 `PLUGIN_ROOT` 指向本外掛的原始碼根目錄。測試會從 Pi Web 和 SDK 分別載入 semver，確認版本與解析路徑一致，並以暫存的假套件檢查 SDK 設定。
 
 原生 SettingsPanel 增加 omnigent 分頁；不需要 project。API 固定從伺服器已安裝的插件 root 載入，沿用同源及 web-auth 入口；只回傳白名單摘要，不接受 HTTP code path，不回傳 token 或帳密。GET 不建模型對話；connect 使用 verify:false；verify 須明確觸發；disconnect 須 confirm:true。
 

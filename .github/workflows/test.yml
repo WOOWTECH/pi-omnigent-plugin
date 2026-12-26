@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       paseo_ref:
-        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.32-antigravity.0 source'
+        description: 'Agent Connect source commit or tag; empty uses the paired 0.1.33-antigravity.0 source'
         required: false
         type: string
   push:
@@ -153,19 +153,19 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22.23.3'
-      - name: Prepare pinned Pi Web with native Omnigent tab
+      - name: Prepare pinned Pi Web 0.25.0 with native Omnigent tab
         run: |
           git clone https://github.com/agegr/pi-web.git /tmp/pi-web-omnigent
-          git -C /tmp/pi-web-omnigent checkout --detach 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068
+          git -C /tmp/pi-web-omnigent checkout --detach 167d493f94a52682f70fe63bbc918cd8792886b7
           git -C /tmp/pi-web-omnigent apply "$GITHUB_WORKSPACE/integrations/pi-web/adapter.patch"
       - run: npm ci --ignore-scripts --no-fund
         working-directory: /tmp/pi-web-omnigent
       - run: npm audit --audit-level=high
         working-directory: /tmp/pi-web-omnigent
-      - name: Verify semver resolution and the Pi Web SDK 1.4 consumer
+      - name: Verify semver resolution and the Pi Web SDK 1.11 consumer
         run: PI_OMNIGENT_TEST_WEB="$PWD" node --test "$GITHUB_WORKSPACE/tests/sdk14-consumer.test.mjs"
         working-directory: /tmp/pi-web-omnigent
-      - run: node --test lib/omnigent-runtime.test.mjs lib/omnigent-reload.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/omnigent/route.test.mjs components/SettingsPanel.test.mjs lib/json-response.test.mjs
+      - run: node --experimental-strip-types --test lib/omnigent-runtime.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/omnigent/route.test.mjs components/SettingsPanel.test.mjs lib/html-preview.test.mjs lib/html-preview-pick.test.mjs
         working-directory: /tmp/pi-web-omnigent
       - run: npx tsc --noEmit
         working-directory: /tmp/pi-web-omnigent
@@ -203,8 +203,9 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
       # Draft only: consumer installation and real-device acceptance are pending.
-      # Agent Connect 0.1.32-antigravity.0 as merged to main (no GitHub Release); keep equal to draftProvenance.sourceCommit.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'd622b8e07092ba18c2bc1adc1a464d532c06bf79' }}
+      # Agent Connect 0.1.33-antigravity.0, commit 77f08b6: the squash merge of WOOWTECH/pi-paseo-plugin#36 on main (same tree as its reviewed head cad9dfe; no GitHub Release);
+      # keep equal to draftProvenance.sourceCommit and move both together.
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '77f08b6ee04058b509edf1e74715d8db6b44c0a9' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -221,7 +222,7 @@ jobs:
           git -C /tmp/pi-paseo checkout --detach FETCH_HEAD
           node bin/verify-combined.mjs /tmp/pi-paseo
           git clone https://github.com/agegr/pi-web.git /tmp/pi-web-combined
-          git -C /tmp/pi-web-combined checkout --detach 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068
+          git -C /tmp/pi-web-combined checkout --detach 167d493f94a52682f70fe63bbc918cd8792886b7
           git -C /tmp/pi-web-combined apply --check "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
           git -C /tmp/pi-web-combined apply "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
           git -C /tmp/pi-web-combined apply --reverse --check "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
@@ -229,11 +230,11 @@ jobs:
         working-directory: /tmp/pi-web-combined
       - run: npm audit --audit-level=high --no-fund
         working-directory: /tmp/pi-web-combined
-      - name: Verify semver resolution and the Pi Web SDK 1.4 consumer
+      - name: Verify semver resolution and the Pi Web SDK 1.11 consumer
         run: PI_OMNIGENT_TEST_WEB="$PWD" node --test "$GITHUB_WORKSPACE/tests/sdk14-consumer.test.mjs"
         working-directory: /tmp/pi-web-combined
       - name: Combined settings, Agent Connect targets and actual host contract
-        run: node --experimental-strip-types --test lib/paseo-*.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/plugin-paseo/route.test.mjs app/api/omnigent/route.test.mjs components/PaseoPluginPanel.behavior.test.mjs components/SettingsPanel.test.mjs lib/json-response.test.mjs app/api/sessions/runtime-route.test.mjs
+        run: node --experimental-strip-types --test lib/paseo-*.test.mjs lib/settings-navigation.test.mjs lib/i18n/registry.test.mjs app/api/plugin-paseo/route.test.mjs app/api/omnigent/route.test.mjs components/PaseoPluginPanel.behavior.test.mjs components/SettingsPanel.test.mjs app/api/plugins/route.test.mjs lib/html-preview.test.mjs lib/html-preview-pick.test.mjs
         working-directory: /tmp/pi-web-combined
         env:
           PI_PASEO_PLUGIN_ROOT: /tmp/pi-paseo

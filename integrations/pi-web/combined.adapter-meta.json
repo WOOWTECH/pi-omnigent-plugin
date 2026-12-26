@@ -1,29 +1,27 @@
 {
   "schemaVersion": 1,
   "repository": "https://github.com/agegr/pi-web",
-  "baseCommit": "6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068",
-  "piWebVersion": "0.10.0",
+  "baseCommit": "167d493f94a52682f70fe63bbc918cd8792886b7",
+  "piWebVersion": "0.25.0",
   "paseo": {
     "packageName": "@woowtech/pi-paseo",
-    "packageVersion": "0.1.32-antigravity.0",
-    "compatiblePackageVersions": [
-      "0.1.31-antigravity.0"
-    ],
-    "adapterPatchSha256": "f8149bcee246c1143b6d57231d437cbb8a697cef87a1fb45d46d437283e5f623"
+    "packageVersion": "0.1.33-antigravity.0",
+    "compatiblePackageVersions": [],
+    "adapterPatchSha256": "32bc3ffda800cc1d92590e128f0f80591cad3ab7036b0eb30e1a2c9d5f63a982"
   },
   "omnigent": {
     "packageName": "@woowtech/pi-omnigent-plugin",
-    "packageVersion": "0.3.49-antigravity.0",
-    "adapterPatchSha256": "a5c6eb26891f940a19f12d27e656d5f3a355cc5a031b6e3dd273c4ecb2031a5c"
+    "packageVersion": "0.3.50-antigravity.0",
+    "adapterPatchSha256": "c4706f04d6d2f8677050bacc3244c60f52aa3557f15dec1f9db5f1a87e09bd56"
   },
-  "patchSha256": "aa14ae6058c304e8d66e77e1852e571f40aa87801d1d9c307d6a28b1c88cc92e",
+  "patchSha256": "56e35da1da5404eb0202e449c43d6d892651d2a3e52f93d4c680c5c81db12078",
   "draftProvenance": {
-    "sourceCommit": "d622b8e07092ba18c2bc1adc1a464d532c06bf79",
-    "archiveSha256": "c694b2db02e2d41bbbef1d985ce2427f8173a4c73961011b78e3e5d75f43cefa",
+    "sourceCommit": "77f08b6ee04058b509edf1e74715d8db6b44c0a9",
+    "archiveSha256": "d7d8009d42aebdc4d994ee8644be0440c44261101a30daa9e7297e08f9dc12da",
     "runtimeVersion": "0.18.1",
     "runtimeRevision": "0.18.1-r1-650ff47586d4",
     "runtimeLockSha256": "650ff47586d46437f4c838fbd43af5b9c1b262109b1123ef0905ca5d3c3509d3",
-    "status": "draft; consumer installation and real-device acceptance pending"
+    "status": "merged on main; Agent Connect 0.1.33-antigravity.0 is commit 77f08b6, the squash merge of WOOWTECH/pi-paseo-plugin#36 (same tree as the reviewed head cad9dfe; reproducible archive unchanged; no GitHub Release); consumer installation and real-device acceptance pending"
   },
   "settingsSections": [
     "mcp",

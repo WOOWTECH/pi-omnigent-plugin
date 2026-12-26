@@ -963,7 +963,10 @@ test('a command that runs inside a conversation of the host is refused, with the
 
 // ---- the copy that was replaced is kept until a host has connected from the new one ----
 
-const KEPT_AT = Date.parse('2026-12-18T10:00:00Z');
+// An hour ago, whole seconds: inside the one-week keep, whenever the suite runs. A fixed date expired on 2026-12-25
+// and turned the rollback tests red, because rollback reads the real clock to decide whether the copy is still kept.
+const KEPT_AT = Math.floor(Date.now() / 1000) * 1000 - 3_600_000;
+const WEEK_MS = 7 * 24 * 3_600_000;
 // The state after a replacement was accepted: the new copy is live and the old one is kept as the way back.
 async function keptWorld(ctx, keptAt = KEPT_AT) {
   const state = ctx.loc.stateDir;
@@ -1044,7 +1047,7 @@ test('status shows the kept copy, what replaced it, since when and until when at
   assert.equal('previousOmnigent' in await status(ctx.options()), false);
   await keptWorld(ctx);
   const view = await status(ctx.options());
-  assert.deepEqual(view.previousOmnigent, { version: OLD, replacedBy: NEW, since: '2026-12-18T10:00:00.000Z', until: '2026-12-25T10:00:00.000Z', command: 'pi-omnigent repair --rollback' });
+  assert.deepEqual(view.previousOmnigent, { version: OLD, replacedBy: NEW, since: new Date(KEPT_AT).toISOString(), until: new Date(KEPT_AT + WEEK_MS).toISOString(), command: 'pi-omnigent repair --rollback' });
   assert.equal('issue' in view, false, 'a way back is not an issue');
 });
 

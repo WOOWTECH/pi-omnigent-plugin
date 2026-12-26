@@ -10,8 +10,8 @@ import { retainManagedBuilds } from '../src/ui-retention.mjs';
 import { processAlive, processInfo } from '../src/common.mjs';
 
 export const PI_WEB_REPOSITORY = 'https://github.com/agegr/pi-web';
-export const PI_WEB_BASE = '6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068';
-export const PI_WEB_VERSION = '0.10.0';
+export const PI_WEB_BASE = '167d493f94a52682f70fe63bbc918cd8792886b7';
+export const PI_WEB_VERSION = '0.25.0';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MARKER = '// pi-omnigent-web managed web launcher';
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -204,8 +204,8 @@ function findNative(home, root, env, explicit) {
 // A Pi Web that already serves Settings → Omnigent is never replaced. The
 // root/PaaS image compiles the combined adapter (its build asserts these
 // routes); the HA add-on patches this section into Pi Web 0.12's compiled
-// settings list. install-ui would add a multi-GB 0.10.0 copy and route pi-web
-// away from the image's own page.
+// settings list. install-ui would add a multi-GB copy of the pinned Pi Web
+// (PI_WEB_VERSION) and route pi-web away from the image's own page.
 const NATIVE_SETTINGS_FILES = ['.next/server/app/api/omnigent/route.js', '.next/server/app/omnigent/page.js', 'app/api/omnigent/route.ts'];
 const NATIVE_SETTINGS_PAGE = '.next/server/app/page.js';
 const NATIVE_SETTINGS_SECTION = '{id:"omnigent",label:"Omnigent"}';
@@ -320,7 +320,7 @@ export async function installUi(options = {}) {
   // lifecycle step. Nothing is built, routed or written; the CLI forms turn this into a refusal.
   if (native) {
     return { status: 'native-settings-present', code: 'NATIVE_SETTINGS_PRESENT', piWeb: native.piWeb, evidence: native.evidence,
-      reason: 'This Pi Web already has the native Settings → Omnigent page; install-ui would only add a second multi-GB Pi Web 0.10.0 build and route pi-web away from it. Keep the bundled page and update it with the image or add-on.',
+      reason: `This Pi Web already has the native Settings → Omnigent page; install-ui would only add a second multi-GB Pi Web ${PI_WEB_VERSION} build and route pi-web away from it. Keep the bundled page and update it with the image or add-on.`,
       restartRequired: false, restarted: false };
   }
   safeDirectory(releases, home);
