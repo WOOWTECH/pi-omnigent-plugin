@@ -205,7 +205,7 @@ jobs:
       # Draft only: consumer installation and real-device acceptance are pending.
       # Agent Connect 0.1.33-antigravity.0, the head of its draft branch feat/piweb-0.25-20261226 (no merge, no GitHub Release);
       # keep equal to draftProvenance.sourceCommit and move both together if that branch moves.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'c901c8c66e1ab6ef21beb854e834724454a7b4f8' }}
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'eb55ae686ba2cccc863dda3e00175cbc2e037ddb' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

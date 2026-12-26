@@ -1161,7 +1161,7 @@ index 835b99b..bacd29b 100644
 +  min-width: 0;
 +}
 diff --git a/components/AppShell.tsx b/components/AppShell.tsx
-index 4becc5e..23c7521 100644
+index 4becc5e..044932d 100644
 --- a/components/AppShell.tsx
 +++ b/components/AppShell.tsx
 @@ -138,7 +138,7 @@ const subscribeNowhere = () => () => {};
@@ -1182,18 +1182,27 @@ index 4becc5e..23c7521 100644
    const [settingsModelsTarget, setSettingsModelsTarget] = useState<ModelsSettingsTarget | null>(null);
    // The plain Settings button opens a phone's Settings on its list of sections; shortcuts open theirs.
    const [settingsOpenAtHome, setSettingsOpenAtHome] = useState(false);
-@@ -1836,6 +1836,10 @@ export function AppShell() {
+@@ -1836,6 +1836,19 @@ export function AppShell() {
    ) : null;
    const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
    const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
-+  // /paseo/setup redirects to /?cwd=…&settings=plugins: open Settings › Plugins once a project is open.
++  // /paseo/setup redirects to /?cwd=…&settings=plugins: open Settings › Plugins once a project is open, once per
++  // arrival at that address. The parameter stays in the address, so a later project switch or a resize across the
++  // phone breakpoint (which re-creates openSettingsSection) must not open Settings again.
++  const settingsQueryHandledRef = useRef(false);
 +  useEffect(() => {
-+    if (projectTrustCwd && searchParams.get("settings") === "plugins") openSettingsSection("plugins");
++    if (searchParams.get("settings") !== "plugins") {
++      settingsQueryHandledRef.current = false;
++      return;
++    }
++    if (!projectTrustCwd || settingsQueryHandledRef.current) return;
++    settingsQueryHandledRef.current = true;
++    openSettingsSection("plugins");
 +  }, [projectTrustCwd, searchParams, openSettingsSection]);
    const hasRecentProjects = useMemo(
      () => sessionCatalog.some((session) => Boolean(session.projectRoot ?? session.cwd)),
      [sessionCatalog],
-@@ -3284,6 +3288,8 @@ export function AppShell() {
+@@ -3284,6 +3297,8 @@ export function AppShell() {
                    }}
                    model={noModelsAvailable ? "pending" : "hidden"}
                  />
@@ -3552,10 +3561,10 @@ index 0000000..342a54b
 +}
 diff --git a/e2e/paseo-mobile-scroll.mjs b/e2e/paseo-mobile-scroll.mjs
 new file mode 100644
-index 0000000..1b34a38
+index 0000000..d3b15c3
 --- /dev/null
 +++ b/e2e/paseo-mobile-scroll.mjs
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,112 @@
 +import assert from 'node:assert/strict';
 +import {chromium} from 'playwright';
 +
@@ -3603,6 +3612,13 @@ index 0000000..1b34a38
 +      await page.goto(target.href,{waitUntil:'domcontentloaded'});
 +      assert.equal(new URL(page.url()).searchParams.get('settings'),'plugins');
 +      const panel=page.getByRole('region',{name:'Agent Connect 連線設定'});
++      // Pi Web 0.25 shows one Settings level at a time on a phone (max-width 640px): the Plugins section opens on its
++      // package list, and the Agent Connect row opens the detail that holds the panel. Wider screens show both panes.
++      if(c.width<=640){
++        const row=page.locator('.config-sidebar-item').filter({hasText:'Agent Connect'}).first();
++        await row.waitFor();
++        await row.click();
++      }
 +      await panel.waitFor();
 +      const scrollRoot=page.locator('.config-detail').filter({has:panel});
 +      const button=panel.getByRole('button',{name:'讀取 Pi 模型',exact:true});
@@ -3969,56 +3985,56 @@ index 02f182b..1676559 100644
      "common.language": "Язык",
      "common.models": "Модели",
 diff --git a/lib/i18n/messages/zh-CN.ts b/lib/i18n/messages/zh-CN.ts
-index a57155e..887e47a 100644
+index a57155e..f62001c 100644
 --- a/lib/i18n/messages/zh-CN.ts
 +++ b/lib/i18n/messages/zh-CN.ts
 @@ -5,6 +5,63 @@ export const zhCNLocale: LocalePlugin = {
    id: "zh-CN",
    label: "简体中文",
    messages: {
-+    "omnigent.connection": "Omnigent 連線",
-+    "omnigent.loading": "讀取中…",
-+    "omnigent.loadFailed": "無法讀取 Omnigent 狀態，請重新整理。",
-+    "omnigent.operationFailed": "操作尚未完成，請查看下方狀態。",
-+    "omnigent.installRequired": "請先到設定 → 外掛安裝 Omnigent 插件：",
-+    "omnigent.ready": "主機及已安裝引擎均已通過實際對話驗證。",
-+    "omnigent.hostConnected": "Server 已登入 · 主機已在線 · 模型授權或驗證待處理。",
-+    "omnigent.setupRequired": "請完成 server 設定以連接此主機。",
-+    "omnigent.disabled": "Omnigent 插件已停用，請先在外掛頁啟用。",
-+    "omnigent.server": "Server 網址",
-+    "omnigent.host": "主機",
-+    "omnigent.status": "連線狀態",
++    "omnigent.connection": "Omnigent 连接",
++    "omnigent.loading": "加载中…",
++    "omnigent.loadFailed": "无法读取 Omnigent 状态，请刷新页面。",
++    "omnigent.operationFailed": "操作尚未完成，请查看下方状态。",
++    "omnigent.installRequired": "请先在“设置 → 插件”中安装 Omnigent 插件：",
++    "omnigent.ready": "主机及已安装引擎均已通过实际对话验证。",
++    "omnigent.hostConnected": "Server 已登录 · 主机已在线 · 模型授权或验证待处理。",
++    "omnigent.setupRequired": "请完成 server 设置以连接此主机。",
++    "omnigent.disabled": "Omnigent 插件已停用，请先在插件页启用。",
++    "omnigent.server": "Server 地址",
++    "omnigent.host": "主机",
++    "omnigent.status": "连接状态",
 +    "omnigent.version": "插件版本",
-+    "omnigent.online": "在線",
-+    "omnigent.offline": "離線",
-+    "omnigent.configure": "設定連線",
-+    "omnigent.open": "開啟 Omnigent",
-+    "omnigent.account": "帳號",
-+    "omnigent.password": "密碼",
-+    "omnigent.passwordPrivate": "密碼只送到本機插件登入，不寫入對話。",
-+    "omnigent.working": "處理中…",
-+    "omnigent.connect": "登入並連線",
-+    "omnigent.engines": "現有引擎",
-+    "omnigent.notInstalled": "未安裝",
-+    "omnigent.providerRequired": "需要供應商登入",
-+    "omnigent.modelsRequired": "沒有可用模型",
-+    "omnigent.verified": "對話驗證通過",
-+    "omnigent.needsVerification": "待驗證實際對話",
-+    "omnigent.modelCount": "{count} 個模型",
-+    "omnigent.modelSettings": "開啟模型設定",
-+    "omnigent.providerNotice": "Server 登入與模型授權分開。Pi 請到模型設定；Claude／Codex 請在此容器終端完成官方登入。",
-+    "omnigent.verifyTitle": "實際對話驗證",
-+    "omnigent.verifyNotice": "按此按鈕才建立短測試對話並使用既有模型額度；檢視此頁不發送模型提示。",
++    "omnigent.online": "在线",
++    "omnigent.offline": "离线",
++    "omnigent.configure": "设置连接",
++    "omnigent.open": "打开 Omnigent",
++    "omnigent.account": "账号",
++    "omnigent.password": "密码",
++    "omnigent.passwordPrivate": "密码只发送给本机插件用于登录，不会写入对话。",
++    "omnigent.working": "处理中…",
++    "omnigent.connect": "登录并连接",
++    "omnigent.engines": "现有引擎",
++    "omnigent.notInstalled": "未安装",
++    "omnigent.providerRequired": "需要登录供应商",
++    "omnigent.modelsRequired": "没有可用模型",
++    "omnigent.verified": "对话验证通过",
++    "omnigent.needsVerification": "待验证实际对话",
++    "omnigent.modelCount": "{count} 个模型",
++    "omnigent.modelSettings": "打开模型设置",
++    "omnigent.providerNotice": "Server 登录与模型授权是分开的。Pi 请到模型设置；Claude／Codex 请在此容器终端完成官方登录。",
++    "omnigent.verifyTitle": "实际对话验证",
++    "omnigent.verifyNotice": "点击此按钮才会创建简短的测试对话并使用现有模型额度；查看此页不会发送模型提示。",
 +    "omnigent.engine": "引擎",
 +    "omnigent.model": "模型",
-+    "omnigent.allEngines": "所有已安裝引擎",
-+    "omnigent.currentModel": "原生目前模型",
-+    "omnigent.verify": "驗證對話",
-+    "omnigent.disconnect": "取消此主機連線",
-+    "omnigent.disconnectNotice": "要清除此 server 的本機登入，並等待此主機離線嗎？其他主機不受影響。",
++    "omnigent.allEngines": "所有已安装引擎",
++    "omnigent.currentModel": "原生当前模型",
++    "omnigent.verify": "验证对话",
++    "omnigent.disconnect": "断开此主机连接",
++    "omnigent.disconnectNotice": "要清除此 server 的本机登录，并等待此主机离线吗？其他主机不受影响。",
 +    "omnigent.cancel": "取消",
-+    "omnigent.confirm": "確認取消連線",
-+    "omnigent.refresh": "重新整理",
++    "omnigent.confirm": "确认断开连接",
++    "omnigent.refresh": "刷新",
 +    "omnigent.needsAttention": "上一个 Omnigent 步骤因错误而中止。",
 +    "omnigent.signInAgain": "重新登录",
 +    "omnigent.checkAgain": "重新检查",
@@ -5712,6 +5728,25 @@ index 362e1a8..2889f36 100644
    if (cwd) return JSON.stringify([section, cwd]);
    // MCP works without a project; its selection then lives under the bare name,
    // which no project key (always an array) can collide with.
+diff --git a/next.config.ts b/next.config.ts
+index 566fcb0..a6fcd5a 100644
+--- a/next.config.ts
++++ b/next.config.ts
+@@ -86,6 +86,14 @@ const nextConfig: NextConfig = {
+           { key: "Cache-Control", value: "private, no-cache, max-age=0, must-revalidate" },
+         ],
+       },
++      {
++        // The signed-in Omnigent settings page: like "/", never a shared or long-lived cache entry, so an upgrade
++        // cannot leave a stale shell that names deleted chunks.
++        source: "/omnigent",
++        headers: [
++          { key: "Cache-Control", value: "private, no-cache, max-age=0, must-revalidate" },
++        ],
++      },
+       {
+         source: "/sw.js",
+         headers: [
 diff --git a/package-lock.json b/package-lock.json
 index 7b24e27..53cf3de 100644
 --- a/package-lock.json
