@@ -175,8 +175,8 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
       # Agent Connect 0.1.30: official Paseo 0.18.1 runtime 0.18.1-r1-650ff47586d4, same as 0.1.29 (0.1.28: 0.18.1-r1-5c179b2ea977).
-      # For now the head of WOOWTECH/pi-paseo-plugin#37 (draft); at release it is replaced by the commit of the v0.1.30 tag.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'fff165830c520cc7c595064be093725b44753a5b' }}
+      # The commit of the v0.1.30 tag (squash merge of WOOWTECH/pi-paseo-plugin#37 on release/0.1-stable).
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '0cf022b7d4e17eea8e84e220e6fb7075eabbfe16' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
