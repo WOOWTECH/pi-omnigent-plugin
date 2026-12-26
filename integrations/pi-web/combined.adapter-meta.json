@@ -16,12 +16,12 @@
   },
   "patchSha256": "56e35da1da5404eb0202e449c43d6d892651d2a3e52f93d4c680c5c81db12078",
   "draftProvenance": {
-    "sourceCommit": "cad9dfec8048f7066e47bae652f632a0be9166c1",
+    "sourceCommit": "77f08b6ee04058b509edf1e74715d8db6b44c0a9",
     "archiveSha256": "d7d8009d42aebdc4d994ee8644be0440c44261101a30daa9e7297e08f9dc12da",
     "runtimeVersion": "0.18.1",
     "runtimeRevision": "0.18.1-r1-650ff47586d4",
     "runtimeLockSha256": "650ff47586d46437f4c838fbd43af5b9c1b262109b1123ef0905ca5d3c3509d3",
-    "status": "draft; Agent Connect 0.1.33-antigravity.0 is commit cad9dfe, the frozen head of the unmerged WOOWTECH/pi-paseo-plugin#36 (no merge, no GitHub Release); consumer installation and real-device acceptance pending"
+    "status": "merged on main; Agent Connect 0.1.33-antigravity.0 is commit 77f08b6, the squash merge of WOOWTECH/pi-paseo-plugin#36 (same tree as the reviewed head cad9dfe; reproducible archive unchanged; no GitHub Release); consumer installation and real-device acceptance pending"
   },
   "settingsSections": [
     "mcp",
