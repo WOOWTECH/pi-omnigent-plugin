@@ -32,7 +32,7 @@ This source candidate generalizes the existing Paseo integration as **Agent Conn
 
 - `WOOWTECH/pi-paseo-plugin`: candidate `@woowtech/pi-paseo` **0.1.20**, including its target-aware host runtime and `host/adapter.patch`.
 - `WOOWTECH/pi-omnigent-plugin`: candidate **0.3.34**, including `integrations/pi-web/combined.adapter.patch` and an exact 0.1.20 contributor digest.
-- The Pi Web base was `agegr/pi-web` **0.10.0**, commit `6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068`, for these candidates. From Omnigent 0.3.50-antigravity.0 / Agent Connect 0.1.33-antigravity.0 it is **0.25.0**, commit `167d493f94a52682f70fe63bbc918cd8792886b7`; older Agent Connect packages are refused by the new combined adapter.
+- The Pi Web base was `agegr/pi-web` **0.10.0**, commit `6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068`, for these candidates. From Omnigent 0.3.50-antigravity.0 / Agent Connect 0.1.33-antigravity.0 it is **0.25.0**, commit `167d493f94a52682f70fe63bbc918cd8792886b7`; older Agent Connect packages are refused by the new combined adapter. Omnigent 0.3.51-antigravity.0 keeps that base and both patches, and pairs with Agent Connect 0.1.34-antigravity.0 only (same host patch as 0.1.33-antigravity.0, Pi SDK declared as a host-provided peer).
 
 These are source candidates, not a statement that release tags, tarballs, OS installers, or images exist. The new combined adapter intentionally rejects 0.1.13–0.1.16: those versions cannot supply the target-aware runtime contract. Upgrading the UI alone is insufficient.
 

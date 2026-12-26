@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.51-antigravity.0 (unpublished draft)
+
+All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
+
+- Pairing only: the combined adapter now pins Agent Connect `0.1.34-antigravity.0` (source `1c34716a6d1e96e81bfd2d21bde5c6696edc64fe`, the head of draft WOOWTECH/pi-paseo-plugin#38, not merged; reproducible archive `8677bd95…`, git archive + `npm pack --ignore-scripts`, umask 022). That Agent Connect removes `@earendil-works/pi-coding-agent` from its `dependencies` and declares it as a host-provided peer, so the Pi SDK 1.11 resource loader in Pi Web 0.25 no longer shows a dependency warning in every new conversation. Its `host/adapter.patch` (`32bc3ffd…`) and runtime lock (`650ff475…`, runtime `0.18.1-r1-650ff47586d4`) are unchanged from `0.1.33-antigravity.0`, so `combined.adapter.patch` (`56e35da1…`) and `adapter.patch` (`c4706f04…`) are byte-identical to 0.3.50-antigravity.0 and the native kit's AI accounts patch does not need to be re-made.
+- `compatiblePackageVersions` stays empty: `0.1.33-antigravity.0` has the same host patch but brings back the warning, so it is refused (`tests/combined-meta.test.mjs` now lists it with the refused versions, plus `0.1.30`, `0.1.34` and `0.1.35-antigravity.0`); rolling back means Omnigent 0.3.50-antigravity.0 with Agent Connect 0.1.33-antigravity.0 together. `bin/verify-combined.mjs` passes against `1c34716` and fails with `COMBINED_ADAPTER_MISMATCH` against `77f08b6` (0.1.33-antigravity.0).
+- `draftProvenance.sourceCommit` and CI's `PASEO_CANDIDATE_REF` move to `1c34716`. At release both are replaced by the merge commit on pi-paseo-plugin `main`, and the archive digest is re-checked against it (a squash merge with the same tree gives the same archive, as `77f08b6` did for `cad9dfe`).
+- Release-pinning consumers (the native kit) move both package versions and digests, Omnigent and Agent Connect; `PIN_OMNIGENT_UI_SHA256` (the combined patch digest) is unchanged.
+
 ## 0.3.50-antigravity.0 (unpublished draft)
 
 All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.

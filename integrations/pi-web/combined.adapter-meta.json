@@ -5,23 +5,23 @@
   "piWebVersion": "0.25.0",
   "paseo": {
     "packageName": "@woowtech/pi-paseo",
-    "packageVersion": "0.1.33-antigravity.0",
+    "packageVersion": "0.1.34-antigravity.0",
     "compatiblePackageVersions": [],
     "adapterPatchSha256": "32bc3ffda800cc1d92590e128f0f80591cad3ab7036b0eb30e1a2c9d5f63a982"
   },
   "omnigent": {
     "packageName": "@woowtech/pi-omnigent-plugin",
-    "packageVersion": "0.3.50-antigravity.0",
+    "packageVersion": "0.3.51-antigravity.0",
     "adapterPatchSha256": "c4706f04d6d2f8677050bacc3244c60f52aa3557f15dec1f9db5f1a87e09bd56"
   },
   "patchSha256": "56e35da1da5404eb0202e449c43d6d892651d2a3e52f93d4c680c5c81db12078",
   "draftProvenance": {
-    "sourceCommit": "77f08b6ee04058b509edf1e74715d8db6b44c0a9",
-    "archiveSha256": "d7d8009d42aebdc4d994ee8644be0440c44261101a30daa9e7297e08f9dc12da",
+    "sourceCommit": "1c34716a6d1e96e81bfd2d21bde5c6696edc64fe",
+    "archiveSha256": "8677bd958b5db3397f19cecd3f3d1e052c6b675dcbdad5535834c4b5d05da83c",
     "runtimeVersion": "0.18.1",
     "runtimeRevision": "0.18.1-r1-650ff47586d4",
     "runtimeLockSha256": "650ff47586d46437f4c838fbd43af5b9c1b262109b1123ef0905ca5d3c3509d3",
-    "status": "merged on main; Agent Connect 0.1.33-antigravity.0 is commit 77f08b6, the squash merge of WOOWTECH/pi-paseo-plugin#36 (same tree as the reviewed head cad9dfe; reproducible archive unchanged; no GitHub Release); consumer installation and real-device acceptance pending"
+    "status": "draft; Agent Connect 0.1.34-antigravity.0 is commit 1c34716, the head of draft WOOWTECH/pi-paseo-plugin#38 (not merged, no GitHub Release); at release sourceCommit and CI's PASEO_CANDIDATE_REF are replaced by the merge commit on pi-paseo-plugin main and the archive digest is re-checked against it; host patch and runtime lock unchanged from 0.1.33-antigravity.0; consumer installation and real-device acceptance pending"
   },
   "settingsSections": [
     "mcp",

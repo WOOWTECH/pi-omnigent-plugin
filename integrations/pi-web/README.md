@@ -2,6 +2,8 @@
 
 固定上游：agegr/pi-web 0.25.0，commit 167d493f94a52682f70fe63bbc918cd8792886b7，MIT。（0.3.49-antigravity.0 以前固定 0.10.0，commit 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068。）
 
+0.3.51-antigravity.0 兩份補丁逐位元組不變，組合補丁改為只搭配 Agent Connect `0.1.34-antigravity.0`：它的 host patch 與 `0.1.33-antigravity.0` 相同（`32bc3ffd…`），只把 Pi SDK 從 `dependencies` 改成由主機提供的 peer，Pi Web 0.25 新對話不再跳相依警告。`compatiblePackageVersions` 仍為空，`0.1.33-antigravity.0` 也拒絕，要退回就兩個一起退回（Omnigent 0.3.50-antigravity.0＋Agent Connect 0.1.33-antigravity.0）。
+
 0.3.50-antigravity.0 把兩份補丁改以 Pi Web 0.25.0 為基底重做，組合補丁只搭配 Agent Connect `0.1.33-antigravity.0`（第一個 host patch 以 0.25.0 為基底的版本），`compatiblePackageVersions` 為空，其他版本一律拒絕。上游已修好而拿掉的部分：`lib/json-response.*`（上游 c7be0e0 #1738 改由 Next 壓縮 JSON）、`app/api/sessions/runtime-route.test.mjs` 的改寫（同一修正）、`lib/codemode-settings.test.mjs` 與 `lib/enabled-models-runtime.test.mjs` 的 SDK 1.4 調整（0.25.0 的 SDK 1.11 測試已涵蓋）、`lib/rpc-manager.ts` 的 `clearExtensionUi` 與 `lib/omnigent-reload.test.mjs`（只有該測試使用）。重做的部分：設定分頁圖示移到 `components/SettingsSectionIcon.tsx`；首頁「Get Started」在 0.25.0 是步驟清單，Omnigent 提示改為清單下方一行 `#get-started-omnigent`；`/omnigent` 加進 proxy matcher，取得 Host／密碼檢查與 `frame-ancestors`；`app/api/plugins` 的輸入驗證與 no-store 保留，並認得 0.25.0 新增的 `disable-extension`／`enable-extension`；新增 ko／ru／ar 三語的 57 個 Omnigent 字串。三份補丁（單獨、組合、Agent Connect host）的 `package.json`／`package-lock.json` 逐位元組相同。
 
 
