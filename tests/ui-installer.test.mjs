@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { cleanupUi, installUi, nativeSettingsPiWeb, readAdapter, runCommand, PI_WEB_BASE, PI_WEB_REPOSITORY, PI_WEB_VERSION } from '../bin/install-ui.mjs';
 import { hasProc, identityOf, startUnreaped } from './helpers/unreaped.mjs';
+import { RETAINED_PI_WEB_BASES } from '../src/ui-retention.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 function write(file, content, mode) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, content, mode ? { mode } : undefined); }
@@ -146,6 +147,30 @@ test('legacy release cleanup previews unchanged files then removes at most four,
   assert.equal((await cleanupUi({ ...f.options, dryRun: false })).reclaimedBytes, 0);
   t.diagnostic(JSON.stringify({ evidence: 'legacy-retention', preview, firstApply: result, secondApply: next,
     remainingRollbackBuilds: builds.filter(dir => fs.existsSync(dir)).length, activePreserved: fs.existsSync(active.releaseRoot) }));
+});
+
+// A host that upgrades this plugin from the Pi Web 0.10.0 adapter keeps its earlier install-ui builds. They must stay
+// recognisable as installer-owned, or cleanup-ui would leave several GB behind for good; a base no release of this
+// plugin was ever built from is not ours and stays.
+test('builds from the previous Pi Web base are reclaimed after the base moves; an unknown base stays', async t => {
+  assert.ok(RETAINED_PI_WEB_BASES.some(base => base.baseCommit === PI_WEB_BASE && base.piWebVersion === PI_WEB_VERSION),
+    'the current base must be in RETAINED_PI_WEB_BASES');
+  const previous = RETAINED_PI_WEB_BASES.find(base => base.baseCommit !== PI_WEB_BASE);
+  assert.deepEqual(previous, { baseCommit: '6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068', piWebVersion: '0.10.0' });
+  const f = fixture(t), active = await installUi(f.options), builds = legacyBuilds(f, active, 5);
+  const rebase = (dir, base) => {
+    const receiptFile = path.join(dir, '.pi-omnigent-web-install.json');
+    write(receiptFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(receiptFile)), ...base }));
+    const pkgFile = path.join(dir, 'package.json');
+    write(pkgFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(pkgFile)), version: base.piWebVersion }));
+  };
+  for (const dir of builds.slice(0, 4)) rebase(dir, previous);
+  rebase(builds[4], { baseCommit: '894e1a28'.padEnd(40, '0'), piWebVersion: '0.12.0' });
+  const result = await cleanupUi({ ...f.options, dryRun: false });
+  // Oldest first, two rollback builds kept: of the four previous-base builds the two oldest go.
+  assert.deepEqual(result.removed.map(item => item.release).sort(), builds.slice(0, 2).map(dir => path.basename(dir)).sort());
+  builds.forEach((dir, i) => assert.equal(fs.existsSync(dir), i >= 2, path.basename(dir)));
+  assert.equal(fs.realpathSync(active.adapterRoot), active.releaseRoot);
 });
 
 test('custom directories, incomplete builds, tampered receipts and symlinked artifacts survive cleanup', async t => {

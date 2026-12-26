@@ -1,29 +1,27 @@
 {
   "schemaVersion": 1,
   "repository": "https://github.com/agegr/pi-web",
-  "baseCommit": "6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068",
-  "piWebVersion": "0.10.0",
+  "baseCommit": "167d493f94a52682f70fe63bbc918cd8792886b7",
+  "piWebVersion": "0.25.0",
   "paseo": {
     "packageName": "@woowtech/pi-paseo",
-    "packageVersion": "0.1.32-antigravity.0",
-    "compatiblePackageVersions": [
-      "0.1.31-antigravity.0"
-    ],
-    "adapterPatchSha256": "f8149bcee246c1143b6d57231d437cbb8a697cef87a1fb45d46d437283e5f623"
+    "packageVersion": "0.1.33-antigravity.0",
+    "compatiblePackageVersions": [],
+    "adapterPatchSha256": "612ad83eeb6c10f6c7d07c9e7fa4af1965a9f6c56433364792467511b0d79b50"
   },
   "omnigent": {
     "packageName": "@woowtech/pi-omnigent-plugin",
-    "packageVersion": "0.3.49-antigravity.0",
-    "adapterPatchSha256": "a5c6eb26891f940a19f12d27e656d5f3a355cc5a031b6e3dd273c4ecb2031a5c"
+    "packageVersion": "0.3.50-antigravity.0",
+    "adapterPatchSha256": "7d88abe4d55e665e52c05f84f8c3a791e02d13280399cce3dec3c53215b05c01"
   },
-  "patchSha256": "aa14ae6058c304e8d66e77e1852e571f40aa87801d1d9c307d6a28b1c88cc92e",
+  "patchSha256": "01afd4a26c0d72bc020845f32212c4e7c17a55e26dd93d03808bfde29fc0a4e1",
   "draftProvenance": {
-    "sourceCommit": "d622b8e07092ba18c2bc1adc1a464d532c06bf79",
-    "archiveSha256": "c694b2db02e2d41bbbef1d985ce2427f8173a4c73961011b78e3e5d75f43cefa",
+    "sourceCommit": "c901c8c66e1ab6ef21beb854e834724454a7b4f8",
+    "archiveSha256": "bacce1a4b14aab8975c3914826ce52fd57721f66d93ccca36469ea0d04f707d3",
     "runtimeVersion": "0.18.1",
     "runtimeRevision": "0.18.1-r1-650ff47586d4",
     "runtimeLockSha256": "650ff47586d46437f4c838fbd43af5b9c1b262109b1123ef0905ca5d3c3509d3",
-    "status": "draft; consumer installation and real-device acceptance pending"
+    "status": "draft; Agent Connect 0.1.33-antigravity.0 is an unmerged branch head (WOOWTECH/pi-paseo-plugin#36); consumer installation and real-device acceptance pending"
   },
   "settingsSections": [
     "mcp",
