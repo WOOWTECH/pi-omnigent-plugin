@@ -57,10 +57,10 @@ index 0000000..6026304
 +}
 diff --git a/app/api/plugin-paseo/route.test.mjs b/app/api/plugin-paseo/route.test.mjs
 new file mode 100644
-index 0000000..ebf3dbf
+index 0000000..99510ab
 --- /dev/null
 +++ b/app/api/plugin-paseo/route.test.mjs
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,523 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import os from "node:os";
@@ -124,6 +124,7 @@ index 0000000..ebf3dbf
 +      isExistingFilePathAllowed: (directory, roots) => load(path.join(host, "lib/path-security.ts")).isExistingPathWithinRoots(directory, roots),
 +    },
 +    "node:os": { homedir: () => options.fresh ? home : cwd },
++    ...(typeof options.stubs === "function" ? options.stubs({ root, cwd, calls }) : options.stubs),
 +  };
 +  function load(file) {
 +    if (modules.has(file)) return modules.get(file).exports;
@@ -416,6 +417,61 @@ index 0000000..ebf3dbf
 +    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
 +  }
 +  assert.deepEqual(f.calls, [], "Rejected settings cannot reach package discovery, sessions or lifecycle");
++});
++
++
++test("Standalone extension switches write settings without running the Paseo package lifecycle", async (t) => {
++  const f = fixture(t, {
++    routeFile: "app/api/plugins/route.ts",
++    stubs: ({ root, calls }) => {
++      const agentDir = path.join(root, "agent");
++      const extension = path.join(agentDir, "extensions", "fixture.ts");
++      const settings = { extensions: [] };
++      const settingsManager = {
++        getGlobalSettings: () => settings,
++        getProjectSettings: () => ({}),
++        setExtensionPaths(next) { calls.push(`settings:${next.join(",")}`); settings.extensions = next; },
++        setProjectExtensionPaths() { throw new Error("Unexpected project write"); },
++        flush: async () => {},
++        drainErrors: () => [],
++      };
++      return {
++        "@earendil-works/pi-coding-agent": {
++          CONFIG_DIR_NAME: ".pi",
++          getAgentDir: () => agentDir,
++          SettingsManager: { create: () => settingsManager },
++          DefaultPackageManager: class {
++            async resolve() {
++              const enabled = !settings.extensions.includes("-extensions/fixture.ts");
++              return { extensions: [{ path: extension, enabled, metadata: { origin: "top-level", scope: "user", baseDir: agentDir, source: "local" } }], skills: [], prompts: [], themes: [] };
++            }
++            listConfiguredPackages() { return []; }
++          },
++        },
++        "@/lib/model-runtime": { invalidateModelRuntimeWithExtensions() { calls.push("runtime:invalidate"); } },
++        "@/lib/plugin-updates": { isPluginSourceCheckable: () => false, toPluginScope: (scope) => scope === "project" ? "project" : "global" },
++      };
++    },
++  });
++  const extension = path.join(f.root, "agent", "extensions", "fixture.ts");
++  const disabled = await f.dispatch(f.request({ action: "disable-extension", path: extension }));
++  assert.equal(disabled.status, 200);
++  assert.match(disabled.headers.get("cache-control") ?? "", /no-store/);
++  assert.deepEqual((await disabled.json()).standaloneExtensions.map(({ enabled }) => enabled), [false]);
++  const enabled = await f.dispatch(f.request({ action: "enable-extension", path: extension }));
++  assert.equal(enabled.status, 200);
++  assert.deepEqual((await enabled.json()).standaloneExtensions.map(({ enabled }) => enabled), [true]);
++  const missing = await f.dispatch(f.request({ action: "disable-extension", path: path.join(f.root, "elsewhere.ts") }));
++  assert.equal(missing.status, 404);
++  // Project trust is read on every request; besides it, only the settings writes and the runtime reset happen.
++  assert.deepEqual(f.calls.filter((call) => call !== "trust"), [
++    "settings:-extensions/fixture.ts", "runtime:invalidate",
++    "settings:+extensions/fixture.ts", "runtime:invalidate",
++    "runtime:invalidate",
++  ]);
++  assert.equal(f.calls.includes("lifecycle"), false, "a standalone extension is not a package: no Paseo lifecycle");
++  assert.equal(f.calls.includes("removal"), false);
++  assert.equal(f.calls.some((call) => call.startsWith("discover:")), false, "Paseo package discovery never runs for an extension switch");
 +});
 +
 +
@@ -1161,10 +1217,18 @@ index 835b99b..bacd29b 100644
 +  min-width: 0;
 +}
 diff --git a/components/AppShell.tsx b/components/AppShell.tsx
-index 4becc5e..044932d 100644
+index 4becc5e..05685f7 100644
 --- a/components/AppShell.tsx
 +++ b/components/AppShell.tsx
-@@ -138,7 +138,7 @@ const subscribeNowhere = () => () => {};
+@@ -56,6 +56,7 @@ import { startPageVisibilityTracking } from "@/lib/page-debug";
+ import type { DebugClientSession } from "@/lib/debug-types";
+ import { getInitialNavigation, linkedSessionId, withTabOpen } from "@/lib/initial-navigation";
+ import { SIDEBAR_SETTLE_MS, sidebarOpenAtBreakpoint, sidebarSearchQuery, toggleSidebarOpen } from "@/lib/sidebar-open";
++import { paseoSetupSearchQuery } from "@/lib/paseo-setup";
+ import { forgetRequestedCwd } from "@/lib/forget-requested-cwd";
+ import { clearTabOpenSession, getTabOpen, setTabOpenNewSession, setTabOpenSession } from "@/lib/tab-session";
+ import { mergeCatalogRow } from "./session-catalog-helpers";
+@@ -138,7 +139,7 @@ const subscribeNowhere = () => () => {};
  /** No toolbar feed to watch (no chat shown, or another session's): its state is the empty one. */
  const subscribeToNothing = () => () => {};
  
@@ -1173,7 +1237,7 @@ index 4becc5e..044932d 100644
    const router = useRouter();
    const searchParams = useSearchParams();
    const [initialNavigation, setInitialNavigation] = useState(() => getInitialNavigation(searchParams));
-@@ -301,7 +301,7 @@ export function AppShell() {
+@@ -301,7 +302,7 @@ export function AppShell() {
      setSearchTarget((current) => current === target ? null : current);
    }, []);
    const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
@@ -1182,27 +1246,32 @@ index 4becc5e..044932d 100644
    const [settingsModelsTarget, setSettingsModelsTarget] = useState<ModelsSettingsTarget | null>(null);
    // The plain Settings button opens a phone's Settings on its list of sections; shortcuts open theirs.
    const [settingsOpenAtHome, setSettingsOpenAtHome] = useState(false);
-@@ -1836,6 +1836,19 @@ export function AppShell() {
+@@ -1836,6 +1837,24 @@ export function AppShell() {
    ) : null;
    const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
    const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
-+  // /paseo/setup redirects to /?cwd=…&settings=plugins: open Settings › Plugins once a project is open, once per
-+  // arrival at that address. The parameter stays in the address, so a later project switch or a resize across the
-+  // phone breakpoint (which re-creates openSettingsSection) must not open Settings again.
-+  const settingsQueryHandledRef = useRef(false);
++  // /paseo/setup redirects to /?cwd=…&settings=plugins: once a project is open, open Settings › Plugins one time and
++  // drop the parameter (lib/paseo-setup.ts). Left in the address, the sidebar's ?sidebar=collapsed rewrite or a
++  // breakpoint change would open Settings again after the user closed it.
++  const paseoSetupOpenedRef = useRef(false);
 +  useEffect(() => {
-+    if (searchParams.get("settings") !== "plugins") {
-+      settingsQueryHandledRef.current = false;
++    const query = paseoSetupSearchQuery(searchParams.toString());
++    if (query === null) {
++      paseoSetupOpenedRef.current = false;
 +      return;
 +    }
-+    if (!projectTrustCwd || settingsQueryHandledRef.current) return;
-+    settingsQueryHandledRef.current = true;
-+    openSettingsSection("plugins");
-+  }, [projectTrustCwd, searchParams, openSettingsSection]);
++    if (!projectTrustCwd) return;
++    if (!paseoSetupOpenedRef.current) {
++      paseoSetupOpenedRef.current = true;
++      openSettingsSection("plugins");
++    }
++    const pathname = typeof window !== "undefined" ? window.location.pathname : "/";
++    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
++  }, [projectTrustCwd, searchParams, openSettingsSection, router]);
    const hasRecentProjects = useMemo(
      () => sessionCatalog.some((session) => Boolean(session.projectRoot ?? session.cwd)),
      [sessionCatalog],
-@@ -3284,6 +3297,8 @@ export function AppShell() {
+@@ -3284,6 +3303,8 @@ export function AppShell() {
                    }}
                    model={noModelsAvailable ? "pending" : "hidden"}
                  />
@@ -5221,6 +5290,99 @@ index 0000000..4106d1d
 +    // Status/diagnostics expose a safe retry path; never log subprocess errors.
 +    console.warn("[pi-web] Paseo startup recovery needs attention; open Settings > Plugins.");
 +  });
++}
+diff --git a/lib/paseo-setup.test.mjs b/lib/paseo-setup.test.mjs
+new file mode 100644
+index 0000000..27fe38d
+--- /dev/null
++++ b/lib/paseo-setup.test.mjs
+@@ -0,0 +1,69 @@
++import assert from "node:assert/strict";
++import fs from "node:fs";
++import test, { after, before, beforeEach } from "node:test";
++import { createJiti } from "jiti";
++import { NextRequest } from "next/server.js";
++
++const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() }, interopDefault: true, moduleCache: false });
++const { paseoSetupSearchQuery } = await jiti.import("./paseo-setup.ts");
++const { sidebarSearchQuery } = await jiti.import("./sidebar-open.ts");
++const { safeLoginDestination } = await jiti.import("./login-destination.ts");
++const { proxy, config } = await jiti.import("../proxy.ts");
++const { createWebSessionToken } = await jiti.import("./web-auth.ts");
++const { recordAuthSuccess } = await import("./auth-throttle.ts");
++
++const originalPassword = process.env.PI_WEB_PASSWORD;
++before(() => { process.env.PI_WEB_PASSWORD = "fixture-password"; });
++beforeEach(() => { recordAuthSuccess(); });
++after(() => {
++  recordAuthSuccess();
++  if (originalPassword === undefined) delete process.env.PI_WEB_PASSWORD;
++  else process.env.PI_WEB_PASSWORD = originalPassword;
++});
++
++test("the setup request is read once and leaves the rest of the address", () => {
++  assert.equal(paseoSetupSearchQuery("cwd=%2Fhome%2Fpi&settings=plugins"), "cwd=%2Fhome%2Fpi");
++  assert.equal(paseoSetupSearchQuery("?settings=plugins"), "");
++  assert.equal(paseoSetupSearchQuery("settings=plugins&cwd=%2Fp&sidebar=collapsed"), "cwd=%2Fp&sidebar=collapsed");
++  for (const search of ["", "cwd=%2Fp", "settings=models", "settings=", "session=abc"]) assert.equal(paseoSetupSearchQuery(search), null, search);
++});
++
++test("collapsing the desktop sidebar after setup does not bring the setup request back", () => {
++  // AppShell replaces the address with the query the helper returns; Pi Web 0.25 then writes ?sidebar=collapsed
++  // into whatever address is current (lib/sidebar-open.ts keeps every other parameter).
++  const afterSetup = paseoSetupSearchQuery("cwd=%2Fp&settings=plugins");
++  const collapsed = sidebarSearchQuery(afterSetup, false);
++  assert.equal(collapsed, "cwd=%2Fp&sidebar=collapsed");
++  assert.equal(paseoSetupSearchQuery(collapsed), null);
++  assert.equal(paseoSetupSearchQuery(sidebarSearchQuery(collapsed, true)), null);
++});
++
++test("AppShell opens Settings from the setup request through the helper and drops it", () => {
++  const source = fs.readFileSync(new URL("../components/AppShell.tsx", import.meta.url), "utf8");
++  assert.match(source, /import \{ paseoSetupSearchQuery \} from "@\/lib\/paseo-setup";/);
++  assert.doesNotMatch(source, /searchParams\.get\("settings"\)/);
++  const effect = source.slice(source.indexOf("const paseoSetupOpenedRef"), source.indexOf("const hasRecentProjects"));
++  assert.match(effect, /paseoSetupSearchQuery\(searchParams\.toString\(\)\)/);
++  assert.match(effect, /openSettingsSection\("plugins"\)/);
++  assert.match(effect, /router\.replace\(/);
++});
++
++function request(path, headers = {}) {
++  return new NextRequest(`http://localhost${path}`, { headers: { Host: "localhost", ...headers } });
++}
++
++test("the proxy guards /paseo/setup and sends a signed-out browser back to it after login", () => {
++  assert.ok(config.matcher.includes("/paseo/:path*"));
++  const signedOut = proxy(request("/paseo/setup"));
++  assert.equal(signedOut.status, 307);
++  assert.equal(signedOut.headers.get("location"), "http://localhost/login?next=%2Fpaseo%2Fsetup");
++  assert.equal(signedOut.headers.get("x-frame-options"), "SAMEORIGIN");
++  const withCwd = proxy(request("/paseo/setup?cwd=%2Fhome%2Fpi"));
++  assert.equal(withCwd.headers.get("location"), "http://localhost/login?next=%2Fpaseo%2Fsetup%3Fcwd%3D%252Fhome%252Fpi");
++  assert.equal(safeLoginDestination(new URL(withCwd.headers.get("location")).searchParams.get("next"), "http://localhost"), "http://localhost/paseo/setup?cwd=%2Fhome%2Fpi");
++  for (const next of ["//evil.example/paseo/setup", "/\\evil.example", "https://evil.example/paseo/setup"]) assert.equal(safeLoginDestination(next, "http://localhost"), "/", next);
++  const token = createWebSessionToken("fixture-password");
++  const signedIn = proxy(request("/paseo/setup", { Cookie: `pi_web_session=${token}` }));
++  assert.equal(signedIn.headers.get("x-middleware-next"), "1");
++  assert.equal(proxy(request("/paseo/setup", { Host: "evil.example" })).status, 403);
++});
+diff --git a/lib/paseo-setup.ts b/lib/paseo-setup.ts
+new file mode 100644
+index 0000000..b189c02
+--- /dev/null
++++ b/lib/paseo-setup.ts
+@@ -0,0 +1,12 @@
++// /paseo/setup (app/paseo/setup/page.tsx) sends the browser to `/?cwd=…&settings=plugins`. AppShell opens
++// Settings › Plugins from that parameter once and then drops it from the address: Pi Web rewrites the address on
++// its own (the desktop sidebar's `?sidebar=collapsed`, lib/sidebar-open.ts, keeps every other parameter), and a
++// parameter left behind would open Settings again after the user closed it.
++
++/** The query without the setup request, or null when `search` carries none (nothing to open, nothing to replace). */
++export function paseoSetupSearchQuery(search: string): string | null {
++  const params = new URLSearchParams(search);
++  if (params.get("settings") !== "plugins") return null;
++  params.delete("settings");
++  return params.toString();
 +}
 diff --git a/lib/paseo-ui.test.mjs b/lib/paseo-ui.test.mjs
 new file mode 100644
