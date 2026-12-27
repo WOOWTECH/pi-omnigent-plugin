@@ -306,7 +306,7 @@ jobs:
           PI_PASEO_SKIP_POSTINSTALL: '1'
       - name: Fresh install with no conversation (production)
         # A brand-new install has no session and no picked project. Settings > Paseo must load from the server's own
-        # fallback directory, the first screen must point at Settings > Omnigent, and the Paseo section must scroll
+        # fallback directory, the first screen must show no Omnigent hint (Settings > Omnigent stays), and the Paseo section must scroll
         # by touch on phones. A directory named by the client must stay refused.
         shell: bash
         run: |
@@ -316,11 +316,14 @@ jobs:
         env:
           PI_OMNIGENT_TEST_PLUGIN_ROOT: ${{ github.workspace }}
           PI_PASEO_PLUGIN_ROOT: /tmp/pi-paseo
+          PI_FRESH_INSTALL_SCREENSHOT_DIR: /tmp/pi-web-combined/fresh-install-screenshots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: fresh-install-combined-${{ env.PASEO_VERSION }}-browser
-          path: /tmp/pi-web-combined/fresh-install-browser.json
+          path: |
+            /tmp/pi-web-combined/fresh-install-browser.json
+            /tmp/pi-web-combined/fresh-install-screenshots/
           retention-days: 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
