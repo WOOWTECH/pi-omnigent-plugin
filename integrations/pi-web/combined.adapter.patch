@@ -1164,7 +1164,7 @@ index 0000000..fa8d06c
 +  redirect(`/?${params}`);
 +}
 diff --git a/app/settings.css b/app/settings.css
-index 835b99b..bacd29b 100644
+index 835b99b..4dbbbb1 100644
 --- a/app/settings.css
 +++ b/app/settings.css
 @@ -1759,6 +1759,20 @@
@@ -1188,7 +1188,7 @@ index 835b99b..bacd29b 100644
  /* The page scrolls across the dialog's full width, so its scrollbar sits at the
     dialog's edge; only the content keeps a readable column, centered so a wide
     dialog leaves its spare width on both sides. */
-@@ -2918,3 +2932,27 @@ select.mcp-add-input {
+@@ -2918,3 +2932,25 @@ select.mcp-add-input {
      }
    }
  }
@@ -1201,8 +1201,6 @@ index 835b99b..bacd29b 100644
 +.omnigent-engine small { color: var(--text-muted); }
 +.omnigent-actions select { color: var(--text); background: var(--bg-panel); border: 1px solid var(--border); padding: 8px; border-radius: 6px; max-width: 100%; }
 +@media (max-width: 640px) { .omnigent-detail { padding: 16px; } .omnigent-engines { grid-template-columns: 1fr; } }
-+/* Under "Get started" (AppShell): where this host connects to an Omnigent server. Same column as .get-started. */
-+.get-started-note { width: 100%; max-width: 820px; margin: 18px auto 0; color: var(--text-muted); font-size: 13px; line-height: 1.6; }
 +
 +.paseo-plugin-panel {
 +  display: flex;
@@ -1217,7 +1215,7 @@ index 835b99b..bacd29b 100644
 +  min-width: 0;
 +}
 diff --git a/components/AppShell.tsx b/components/AppShell.tsx
-index 4becc5e..05685f7 100644
+index 4becc5e..71d6793 100644
 --- a/components/AppShell.tsx
 +++ b/components/AppShell.tsx
 @@ -56,6 +56,7 @@ import { startPageVisibilityTracking } from "@/lib/page-debug";
@@ -1271,15 +1269,6 @@ index 4becc5e..05685f7 100644
    const hasRecentProjects = useMemo(
      () => sessionCatalog.some((session) => Boolean(session.projectRoot ?? session.cwd)),
      [sessionCatalog],
-@@ -3284,6 +3303,8 @@ export function AppShell() {
-                   }}
-                   model={noModelsAvailable ? "pending" : "hidden"}
-                 />
-+                {/* Omnigent: where this host connects to an Omnigent server (Settings › Omnigent). */}
-+                <p id="get-started-omnigent" className="get-started-note">{translate("omnigent.getStarted")}</p>
-               </div>
-             )
-           ) : null}
 diff --git a/components/OmnigentConfig.behavior.test.mjs b/components/OmnigentConfig.behavior.test.mjs
 new file mode 100644
 index 0000000..5a173eb
@@ -3254,10 +3243,10 @@ index 112847a..3e9805f 100644
 +- Agent Connect is the display name of the existing `@woowtech/pi-paseo` package. Keep package identity, routes, tool IDs, and persisted keys compatible. Its selector accepts only `paseo`, `woowtech`, and `apporo`; absent legacy settings mean Paseo. Draft selection must not change the saved platform's app link or permit pairing. A target change clears visible pairing/model results; `configurationPending` blocks pairing until the user stops and starts the service. Keep the selected target intact across polls and failed saves. Validate pairing against the receipt's target on the server and the saved target in the browser, using fixed origins and strict offer entry paths. Never project runtime state, secrets, or arbitrary target URLs into public status. The 允許代理彼此協作 switch (`agentCollaboration`, a strict boolean) gives agents Paseo's management tools: agents, terminals and schedules, and messaging, mode changes and permission approvals for any agent on the host; terminals run commands without permission prompts. It stays off by default and its visible risk text is the switch's description. The status shows the daemon's actual value (a Paseo client can change it too). A save sends the field only after the user touched the switch, so a stale tab saving a name cannot flip it, and the notice follows the runtime's validated `agentCollaborationApplied` outcome. Turning it off reaches newly opened conversations only; say that running agents and existing schedules need a service stop and start and a schedule check. The switch appears only when the runtime reports the setting, so an older runtime keeps the exact name/target save.
 diff --git a/e2e/fresh-install-zero-conversation.mjs b/e2e/fresh-install-zero-conversation.mjs
 new file mode 100644
-index 0000000..6fca734
+index 0000000..63d6ec4
 --- /dev/null
 +++ b/e2e/fresh-install-zero-conversation.mjs
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,187 @@
 +import assert from 'node:assert/strict';
 +import { spawn } from 'node:child_process';
 +import { once } from 'node:events';
@@ -3338,11 +3327,19 @@ index 0000000..6fca734
 +      if (request.method() === 'POST') { try { if (['prompt', 'steer', 'follow_up'].includes(request.postDataJSON()?.type)) modelRequests++; } catch {} }
 +    });
 +    await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
-+    // Pi Web 0.25's "Get started" is a list of steps (components/GetStarted.tsx); the Omnigent pointer is the note under it.
++    // Pi Web 0.25's "Get started" is a list of steps (components/GetStarted.tsx). The Omnigent pointer that used to
++    // sit under it was removed at the owner's request: the first screen shows only Get Started, and Omnigent stays
++    // reachable through Settings > Omnigent (opened below).
 +    await page.getByText('Get Started', { exact: true }).waitFor({ timeout: 20000 });
 +    await page.getByText('Choose a project', { exact: true }).waitFor({ state: 'visible' });
-+    const note = (await page.locator('#get-started-omnigent').innerText()).replace(/\s+/g, ' ');
-+    assert.match(note, /^Open Settings at the bottom, then choose Omnigent/, 'the first screen must point at Settings > Omnigent');
++    const onboarding = page.locator('.project-onboarding-page');
++    await onboarding.waitFor({ state: 'visible' });
++    assert.equal(await page.locator('#get-started-omnigent, .get-started-note').count(), 0, 'the first screen has no Omnigent hint element');
++    assert.doesNotMatch((await onboarding.innerText()).replace(/\s+/g, ' '), /Omnigent/, 'the first screen does not mention Omnigent');
++    if (process.env.PI_FRESH_INSTALL_SCREENSHOT_DIR) {
++      mkdirSync(process.env.PI_FRESH_INSTALL_SCREENSHOT_DIR, { recursive: true });
++      await page.screenshot({ path: join(process.env.PI_FRESH_INSTALL_SCREENSHOT_DIR, 'first-screen-desktop-en-1440.png') });
++    }
 +    assert.equal(await sessionCount(page), 0, 'a fresh install has no conversation');
 +
 +    // Listen before the tab opens: the panel asks for its status the moment it mounts.
@@ -3364,7 +3361,7 @@ index 0000000..6fca734
 +    await omnigentDialog.getByRole('button', { name: 'Configure connection' }).waitFor({ state: 'visible', timeout: 20000 });
 +    assert.equal(await sessionCount(page), 0, 'opening both settings sections creates no conversation');
 +    assert.equal(modelRequests, 0);
-+    results.push({ viewport: 'desktop', firstScreenOmnigentNote: true, paseoStatus: paseo.status(), clientDirectoryGuard: refused.status(), sessions: 0 });
++    results.push({ viewport: 'desktop', firstScreenOmnigentHint: false, paseoStatus: paseo.status(), clientDirectoryGuard: refused.status(), sessions: 0 });
 +    await context.close();
 +  }
 +
@@ -3782,10 +3779,10 @@ index a0730c2..bd8420d 100644
  
  /** One package of a bulk enable/disable; `error` means it was left as it was. */
 diff --git a/lib/i18n/messages/ar.ts b/lib/i18n/messages/ar.ts
-index 95b4ee9..26cda4b 100644
+index 95b4ee9..88c681d 100644
 --- a/lib/i18n/messages/ar.ts
 +++ b/lib/i18n/messages/ar.ts
-@@ -5,6 +5,63 @@ export const arLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const arLocale: LocalePlugin = {
    id: "ar",
    label: "العربية",
    messages: {
@@ -3845,15 +3842,14 @@ index 95b4ee9..26cda4b 100644
 +    "omnigent.hostState.duplicate-host": "عملية مضيف أخرى تستخدم البيانات نفسها",
 +    "omnigent.hostState.backoff": "خرجت؛ بانتظار إعادة التشغيل",
 +    "omnigent.hostState.stopped": "متوقفة",
-+    "omnigent.getStarted": "افتح الإعدادات في الأسفل، ثم اختر Omnigent لربط هذا المضيف بخادم Omnigent",
      "common.ok": "موافق",
      "common.language": "اللغة",
      "common.models": "النماذج",
 diff --git a/lib/i18n/messages/en.ts b/lib/i18n/messages/en.ts
-index 902023c..52ce82c 100644
+index 902023c..edd1a9a 100644
 --- a/lib/i18n/messages/en.ts
 +++ b/lib/i18n/messages/en.ts
-@@ -5,6 +5,63 @@ import type { LocalePlugin } from "../types";
+@@ -5,6 +5,62 @@ import type { LocalePlugin } from "../types";
   * missing here fails `tsc`, and every other locale must have exactly these keys.
   */
  export const enMessages = {
@@ -3913,15 +3909,14 @@ index 902023c..52ce82c 100644
 +  "omnigent.hostState.duplicate-host": "Another host process uses the same data",
 +  "omnigent.hostState.backoff": "Exited; waiting to restart",
 +  "omnigent.hostState.stopped": "Stopped",
-+  "omnigent.getStarted": "Open Settings at the bottom, then choose Omnigent to connect this host to an Omnigent server",
    "common.ok": "OK",
    "common.language": "Language",
    "common.models": "Models",
 diff --git a/lib/i18n/messages/ko.ts b/lib/i18n/messages/ko.ts
-index 8f7aa24..74254da 100644
+index 8f7aa24..4301e51 100644
 --- a/lib/i18n/messages/ko.ts
 +++ b/lib/i18n/messages/ko.ts
-@@ -5,6 +5,63 @@ export const koLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const koLocale: LocalePlugin = {
    id: "ko",
    label: "한국어",
    messages: {
@@ -3981,15 +3976,14 @@ index 8f7aa24..74254da 100644
 +    "omnigent.hostState.duplicate-host": "다른 호스트 프로세스가 같은 데이터를 사용 중",
 +    "omnigent.hostState.backoff": "종료됨, 다시 시작 대기 중",
 +    "omnigent.hostState.stopped": "중지됨",
-+    "omnigent.getStarted": "아래의 설정을 열고 Omnigent를 선택해 이 호스트를 Omnigent 서버에 연결하세요",
      "common.ok": "확인",
      "common.language": "언어",
      "common.models": "모델",
 diff --git a/lib/i18n/messages/ru.ts b/lib/i18n/messages/ru.ts
-index 02f182b..1676559 100644
+index 02f182b..05ca9c0 100644
 --- a/lib/i18n/messages/ru.ts
 +++ b/lib/i18n/messages/ru.ts
-@@ -5,6 +5,63 @@ export const ruLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const ruLocale: LocalePlugin = {
    id: "ru",
    label: "Русский",
    messages: {
@@ -4049,15 +4043,14 @@ index 02f182b..1676559 100644
 +    "omnigent.hostState.duplicate-host": "Те же данные использует другой процесс хоста",
 +    "omnigent.hostState.backoff": "Завершилась; ожидание перезапуска",
 +    "omnigent.hostState.stopped": "Остановлена",
-+    "omnigent.getStarted": "Откройте «Настройки» внизу и выберите Omnigent, чтобы подключить этот хост к серверу Omnigent",
      "common.ok": "ОК",
      "common.language": "Язык",
      "common.models": "Модели",
 diff --git a/lib/i18n/messages/zh-CN.ts b/lib/i18n/messages/zh-CN.ts
-index a57155e..f62001c 100644
+index a57155e..438ae1e 100644
 --- a/lib/i18n/messages/zh-CN.ts
 +++ b/lib/i18n/messages/zh-CN.ts
-@@ -5,6 +5,63 @@ export const zhCNLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const zhCNLocale: LocalePlugin = {
    id: "zh-CN",
    label: "简体中文",
    messages: {
@@ -4117,15 +4110,14 @@ index a57155e..f62001c 100644
 +    "omnigent.hostState.duplicate-host": "另一个主机进程正在使用同一份数据",
 +    "omnigent.hostState.backoff": "进程已退出，等待重新启动",
 +    "omnigent.hostState.stopped": "已停止",
-+    "omnigent.getStarted": "打开底部的“设置”，然后选择“Omnigent”，将这台主机连接到 Omnigent 服务器",
      "common.ok": "确定",
      "common.language": "语言",
      "common.models": "模型",
 diff --git a/lib/i18n/messages/zh-TW.ts b/lib/i18n/messages/zh-TW.ts
-index 0bcbe36..81497f7 100644
+index 0bcbe36..7489732 100644
 --- a/lib/i18n/messages/zh-TW.ts
 +++ b/lib/i18n/messages/zh-TW.ts
-@@ -5,6 +5,63 @@ export const zhTWLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const zhTWLocale: LocalePlugin = {
    id: "zh-TW",
    label: "繁體中文",
    messages: {
@@ -4185,7 +4177,6 @@ index 0bcbe36..81497f7 100644
 +    "omnigent.hostState.duplicate-host": "另一個主機程序正在使用同一份資料",
 +    "omnigent.hostState.backoff": "程序已結束，等待重新啟動",
 +    "omnigent.hostState.stopped": "已停止",
-+    "omnigent.getStarted": "開啟底部的「設定」，然後選擇「Omnigent」，把這台主機連到 Omnigent 伺服器",
      "common.ok": "確定",
      "common.language": "語言",
      "common.models": "模型",

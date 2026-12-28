@@ -75,10 +75,10 @@ index 0000000..8a1f129
 +  );
 +}
 diff --git a/app/settings.css b/app/settings.css
-index 835b99b..ebdeb59 100644
+index 835b99b..5c42d96 100644
 --- a/app/settings.css
 +++ b/app/settings.css
-@@ -2918,3 +2918,14 @@ select.mcp-add-input {
+@@ -2918,3 +2918,12 @@ select.mcp-add-input {
      }
    }
  }
@@ -91,10 +91,8 @@ index 835b99b..ebdeb59 100644
 +.omnigent-engine small { color: var(--text-muted); }
 +.omnigent-actions select { color: var(--text); background: var(--bg-panel); border: 1px solid var(--border); padding: 8px; border-radius: 6px; max-width: 100%; }
 +@media (max-width: 640px) { .omnigent-detail { padding: 16px; } .omnigent-engines { grid-template-columns: 1fr; } }
-+/* Under "Get started" (AppShell): where this host connects to an Omnigent server. Same column as .get-started. */
-+.get-started-note { width: 100%; max-width: 820px; margin: 18px auto 0; color: var(--text-muted); font-size: 13px; line-height: 1.6; }
 diff --git a/components/AppShell.tsx b/components/AppShell.tsx
-index 4becc5e..86f7d9f 100644
+index 4becc5e..001ddc4 100644
 --- a/components/AppShell.tsx
 +++ b/components/AppShell.tsx
 @@ -138,7 +138,7 @@ const subscribeNowhere = () => () => {};
@@ -115,15 +113,6 @@ index 4becc5e..86f7d9f 100644
    const [settingsModelsTarget, setSettingsModelsTarget] = useState<ModelsSettingsTarget | null>(null);
    // The plain Settings button opens a phone's Settings on its list of sections; shortcuts open theirs.
    const [settingsOpenAtHome, setSettingsOpenAtHome] = useState(false);
-@@ -3284,6 +3284,8 @@ export function AppShell() {
-                   }}
-                   model={noModelsAvailable ? "pending" : "hidden"}
-                 />
-+                {/* Omnigent: where this host connects to an Omnigent server (Settings › Omnigent). */}
-+                <p id="get-started-omnigent" className="get-started-note">{translate("omnigent.getStarted")}</p>
-               </div>
-             )
-           ) : null}
 diff --git a/components/OmnigentConfig.behavior.test.mjs b/components/OmnigentConfig.behavior.test.mjs
 new file mode 100644
 index 0000000..5a173eb
@@ -689,10 +678,10 @@ index 0000000..4e30d6b
 +  rmSync(home, { recursive: true, force: true });
 +}
 diff --git a/lib/i18n/messages/ar.ts b/lib/i18n/messages/ar.ts
-index 95b4ee9..26cda4b 100644
+index 95b4ee9..88c681d 100644
 --- a/lib/i18n/messages/ar.ts
 +++ b/lib/i18n/messages/ar.ts
-@@ -5,6 +5,63 @@ export const arLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const arLocale: LocalePlugin = {
    id: "ar",
    label: "العربية",
    messages: {
@@ -752,15 +741,14 @@ index 95b4ee9..26cda4b 100644
 +    "omnigent.hostState.duplicate-host": "عملية مضيف أخرى تستخدم البيانات نفسها",
 +    "omnigent.hostState.backoff": "خرجت؛ بانتظار إعادة التشغيل",
 +    "omnigent.hostState.stopped": "متوقفة",
-+    "omnigent.getStarted": "افتح الإعدادات في الأسفل، ثم اختر Omnigent لربط هذا المضيف بخادم Omnigent",
      "common.ok": "موافق",
      "common.language": "اللغة",
      "common.models": "النماذج",
 diff --git a/lib/i18n/messages/en.ts b/lib/i18n/messages/en.ts
-index 902023c..52ce82c 100644
+index 902023c..edd1a9a 100644
 --- a/lib/i18n/messages/en.ts
 +++ b/lib/i18n/messages/en.ts
-@@ -5,6 +5,63 @@ import type { LocalePlugin } from "../types";
+@@ -5,6 +5,62 @@ import type { LocalePlugin } from "../types";
   * missing here fails `tsc`, and every other locale must have exactly these keys.
   */
  export const enMessages = {
@@ -820,15 +808,14 @@ index 902023c..52ce82c 100644
 +  "omnigent.hostState.duplicate-host": "Another host process uses the same data",
 +  "omnigent.hostState.backoff": "Exited; waiting to restart",
 +  "omnigent.hostState.stopped": "Stopped",
-+  "omnigent.getStarted": "Open Settings at the bottom, then choose Omnigent to connect this host to an Omnigent server",
    "common.ok": "OK",
    "common.language": "Language",
    "common.models": "Models",
 diff --git a/lib/i18n/messages/ko.ts b/lib/i18n/messages/ko.ts
-index 8f7aa24..74254da 100644
+index 8f7aa24..4301e51 100644
 --- a/lib/i18n/messages/ko.ts
 +++ b/lib/i18n/messages/ko.ts
-@@ -5,6 +5,63 @@ export const koLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const koLocale: LocalePlugin = {
    id: "ko",
    label: "한국어",
    messages: {
@@ -888,15 +875,14 @@ index 8f7aa24..74254da 100644
 +    "omnigent.hostState.duplicate-host": "다른 호스트 프로세스가 같은 데이터를 사용 중",
 +    "omnigent.hostState.backoff": "종료됨, 다시 시작 대기 중",
 +    "omnigent.hostState.stopped": "중지됨",
-+    "omnigent.getStarted": "아래의 설정을 열고 Omnigent를 선택해 이 호스트를 Omnigent 서버에 연결하세요",
      "common.ok": "확인",
      "common.language": "언어",
      "common.models": "모델",
 diff --git a/lib/i18n/messages/ru.ts b/lib/i18n/messages/ru.ts
-index 02f182b..1676559 100644
+index 02f182b..05ca9c0 100644
 --- a/lib/i18n/messages/ru.ts
 +++ b/lib/i18n/messages/ru.ts
-@@ -5,6 +5,63 @@ export const ruLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const ruLocale: LocalePlugin = {
    id: "ru",
    label: "Русский",
    messages: {
@@ -956,15 +942,14 @@ index 02f182b..1676559 100644
 +    "omnigent.hostState.duplicate-host": "Те же данные использует другой процесс хоста",
 +    "omnigent.hostState.backoff": "Завершилась; ожидание перезапуска",
 +    "omnigent.hostState.stopped": "Остановлена",
-+    "omnigent.getStarted": "Откройте «Настройки» внизу и выберите Omnigent, чтобы подключить этот хост к серверу Omnigent",
      "common.ok": "ОК",
      "common.language": "Язык",
      "common.models": "Модели",
 diff --git a/lib/i18n/messages/zh-CN.ts b/lib/i18n/messages/zh-CN.ts
-index a57155e..f62001c 100644
+index a57155e..438ae1e 100644
 --- a/lib/i18n/messages/zh-CN.ts
 +++ b/lib/i18n/messages/zh-CN.ts
-@@ -5,6 +5,63 @@ export const zhCNLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const zhCNLocale: LocalePlugin = {
    id: "zh-CN",
    label: "简体中文",
    messages: {
@@ -1024,15 +1009,14 @@ index a57155e..f62001c 100644
 +    "omnigent.hostState.duplicate-host": "另一个主机进程正在使用同一份数据",
 +    "omnigent.hostState.backoff": "进程已退出，等待重新启动",
 +    "omnigent.hostState.stopped": "已停止",
-+    "omnigent.getStarted": "打开底部的“设置”，然后选择“Omnigent”，将这台主机连接到 Omnigent 服务器",
      "common.ok": "确定",
      "common.language": "语言",
      "common.models": "模型",
 diff --git a/lib/i18n/messages/zh-TW.ts b/lib/i18n/messages/zh-TW.ts
-index 0bcbe36..81497f7 100644
+index 0bcbe36..7489732 100644
 --- a/lib/i18n/messages/zh-TW.ts
 +++ b/lib/i18n/messages/zh-TW.ts
-@@ -5,6 +5,63 @@ export const zhTWLocale: LocalePlugin = {
+@@ -5,6 +5,62 @@ export const zhTWLocale: LocalePlugin = {
    id: "zh-TW",
    label: "繁體中文",
    messages: {
@@ -1092,7 +1076,6 @@ index 0bcbe36..81497f7 100644
 +    "omnigent.hostState.duplicate-host": "另一個主機程序正在使用同一份資料",
 +    "omnigent.hostState.backoff": "程序已結束，等待重新啟動",
 +    "omnigent.hostState.stopped": "已停止",
-+    "omnigent.getStarted": "開啟底部的「設定」，然後選擇「Omnigent」，把這台主機連到 Omnigent 伺服器",
      "common.ok": "確定",
      "common.language": "語言",
      "common.models": "模型",

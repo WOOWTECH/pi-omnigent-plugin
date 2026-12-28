@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.52-antigravity.0 (unpublished draft)
+
+All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
+
+- The home page "Get started" no longer shows the Omnigent hint ("Open Settings at the bottom, then choose Omnigent to connect this host to an Omnigent server"), at the owner's request. Both Pi Web adapters drop the `#get-started-omnigent` paragraph from `components/AppShell.tsx`, its `.get-started-note` rule from `app/settings.css`, and the `omnigent.getStarted` string from all six catalogs (en, zh-TW, zh-CN, ko, ru, ar; `lib/i18n/registry.test.mjs` still sees complete catalogs). Settings › Omnigent and everything else is unchanged; Pi Web 0.25's own three-card Get Started layout is untouched.
+- `e2e/fresh-install-zero-conversation.mjs` (combined adapter) now asserts the first screen has no hint element and does not mention Omnigent, and, with `PI_FRESH_INSTALL_SCREENSHOT_DIR`, saves a screenshot of it; CI uploads it. `tests/no-get-started-hint.test.mjs` checks both shipped patches add no hint.
+- Digests: `adapter.patch` `b9b2d93c…`, `combined.adapter.patch` `35b52795…` (were `c4706f04…`/`56e35da1…`). Agent Connect pairing (`0.1.34-antigravity.0`, host patch `32bc3ffd…`) is unchanged. Release-pinning consumers (the native kit) move the Omnigent package version and `PIN_OMNIGENT_UI_SHA256`; a consumer patch applied after the combined adapter whose context mentions `.get-started-note` must be re-made.
+
 ## 0.3.51-antigravity.0 (unpublished draft)
 
 All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
