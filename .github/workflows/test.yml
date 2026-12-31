@@ -203,9 +203,9 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
       # Draft only: consumer installation and real-device acceptance are pending.
-      # Agent Connect 0.1.35-antigravity.0, commit f470de1: the head of draft WOOWTECH/pi-paseo-plugin#39 (Pi Web 0.26.1 host patch; not merged, no GitHub Release);
+      # Agent Connect 0.1.35-antigravity.0, commit 911ad26: the head of draft WOOWTECH/pi-paseo-plugin#39 (Pi Web 0.26.1 host patch; not merged, no GitHub Release);
       # keep equal to draftProvenance.sourceCommit and move both together.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'f470de11074d0c23c3dc65f8dd728ec6fab2ff85' }}
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || '911ad26c6cc458c0541303ae2b048cda6807e2b6' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
