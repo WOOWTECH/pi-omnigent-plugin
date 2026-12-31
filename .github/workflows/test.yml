@@ -263,6 +263,15 @@ jobs:
           CIRCLE_NODE_TOTAL: '3'
           NODE_OPTIONS: --max-old-space-size=3072
 
+      - name: Show what the build left in the prebuilt source tree
+        # install-ui --prebuilt-root compares every tracked and new source file with a freshly patched checkout
+        # (PREBUILT_SOURCE_MISMATCH names no file); the patch's own 55 files show as M/??, anything else came from a step.
+        shell: bash
+        run: |
+          git -C /tmp/pi-web-combined status --porcelain=v1 --untracked-files=all | sort > "$RUNNER_TEMP/prebuilt-status.txt"
+          git -C /tmp/pi-web-combined apply --numstat "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch" | cut -f3 | sort > "$RUNNER_TEMP/patch-files.txt"
+          echo "entries: $(wc -l < "$RUNNER_TEMP/prebuilt-status.txt"); not from the patch:"
+          cut -c4- "$RUNNER_TEMP/prebuilt-status.txt" | sort | comm -23 - "$RUNNER_TEMP/patch-files.txt"
       - name: Real packed-package installer acceptance
         shell: bash
         run: |
