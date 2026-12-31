@@ -155,7 +155,7 @@ jobs:
           node-version: '22.23.3'
       - name: Prepare pinned Pi Web 0.26.1 with native Omnigent tab
         run: |
-          git clone https://github.com/agegr/pi-web.git /tmp/pi-web-omnigent
+          git clone --no-checkout https://github.com/agegr/pi-web.git /tmp/pi-web-omnigent
           git -C /tmp/pi-web-omnigent checkout --detach 5e5d582f24409adcbe4f81cdb22e485f3bc66696
           git -C /tmp/pi-web-omnigent apply "$GITHUB_WORKSPACE/integrations/pi-web/adapter.patch"
       - run: npm ci --ignore-scripts --no-fund
@@ -221,15 +221,11 @@ jobs:
           git -C /tmp/pi-paseo fetch --depth=1 https://github.com/WOOWTECH/pi-paseo-plugin.git "$PASEO_REF"
           git -C /tmp/pi-paseo checkout --detach FETCH_HEAD
           node bin/verify-combined.mjs /tmp/pi-paseo
-          # Clone with no system/global git configuration or attributes, as install-ui's own checkout runs in
-          # tests/combined-package-installer.mjs. With the runner's configuration Pi Web 0.26.1's
-          # packaging/easytier/packet-stub/build.cmd was checked out with CRLF, and --prebuilt-root then refused the
-          # tree (PREBUILT_SOURCE_MISMATCH).
-          git config --show-origin --get-regexp '^core\.(autocrlf|eol|attributesfile)$' || true
-          ls -l "$HOME/.config/git/attributes" /etc/gitattributes 2>/dev/null || true
-          mkdir -p "$RUNNER_TEMP/git-home"
-          export HOME="$RUNNER_TEMP/git-home" XDG_CONFIG_HOME="$RUNNER_TEMP/git-home/.config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-          git clone https://github.com/agegr/pi-web.git /tmp/pi-web-combined
+          # --no-checkout: upstream main (after 0.26.1) adds .gitattributes with "*.cmd text eol=crlf". A clone that first
+          # checks out main leaves packaging/easytier/packet-stub/build.cmd with CRLF when it moves to 0.26.1 (the blob is
+          # the same, so git does not rewrite it), and install-ui --prebuilt-root, which checks out 0.26.1 directly, then
+          # refuses the tree (PREBUILT_SOURCE_MISMATCH).
+          git clone --no-checkout https://github.com/agegr/pi-web.git /tmp/pi-web-combined
           git -C /tmp/pi-web-combined checkout --detach 5e5d582f24409adcbe4f81cdb22e485f3bc66696
           test -z "$(git -C /tmp/pi-web-combined status --porcelain)"
           git -C /tmp/pi-web-combined apply --check "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
@@ -272,29 +268,6 @@ jobs:
           CIRCLE_NODE_TOTAL: '3'
           NODE_OPTIONS: --max-old-space-size=3072
 
-      - name: Show what the build left in the prebuilt source tree
-        # install-ui --prebuilt-root compares every tracked and new source file with a freshly patched checkout
-        # (PREBUILT_SOURCE_MISMATCH names no file); the patch's own 55 files show as M/??, anything else came from a step.
-        shell: bash
-        run: |
-          git -C /tmp/pi-web-combined status --porcelain=v1 --untracked-files=all | sort > "$RUNNER_TEMP/prebuilt-status.txt"
-          git -C /tmp/pi-web-combined apply --numstat "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch" | cut -f3 | sort > "$RUNNER_TEMP/patch-files.txt"
-          echo "entries: $(wc -l < "$RUNNER_TEMP/prebuilt-status.txt"); not from the patch:"
-          cut -c4- "$RUNNER_TEMP/prebuilt-status.txt" | sort | comm -23 - "$RUNNER_TEMP/patch-files.txt" > "$RUNNER_TEMP/extra-files.txt"
-          while IFS= read -r file; do
-            grep -F -- " $file" "$RUNNER_TEMP/prebuilt-status.txt" || true
-            ls -l "/tmp/pi-web-combined/$file" || true
-            git -C /tmp/pi-web-combined diff --stat --summary -- "$file" || true
-            git -C /tmp/pi-web-combined log -1 --format='%H %cI' -- "$file" || true
-          done < "$RUNNER_TEMP/extra-files.txt"
-          # The same comparison install-ui makes: a fresh, isolated checkout of the base with the patch applied.
-          fresh="$RUNNER_TEMP/fresh-checkout"
-          HOME="$RUNNER_TEMP/git-home" XDG_CONFIG_HOME="$RUNNER_TEMP/git-home/.config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-            sh -c 'git clone --quiet --no-hardlinks --no-checkout -- /tmp/pi-web-combined "$1" && git -C "$1" checkout --quiet --detach 5e5d582f24409adcbe4f81cdb22e485f3bc66696 && git -C "$1" apply "$2"' \
-            sh "$fresh" "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
-          diff -rq --exclude=node_modules --exclude=.next --exclude=.git /tmp/pi-web-combined "$fresh" > "$RUNNER_TEMP/fresh-diff.txt" || true
-          echo "differences from a fresh patched checkout:"; cat "$RUNNER_TEMP/fresh-diff.txt"
-          grep '^Files ' "$RUNNER_TEMP/fresh-diff.txt" | head -5 | while read -r _ left _ right _; do diff -u "$right" "$left" | head -40 || true; done
       - name: Real packed-package installer acceptance
         shell: bash
         run: |
