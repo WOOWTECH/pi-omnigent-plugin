@@ -1164,7 +1164,7 @@ index 0000000..fa8d06c
 +  redirect(`/?${params}`);
 +}
 diff --git a/app/settings.css b/app/settings.css
-index 835b99b..4dbbbb1 100644
+index 185f56e..04a4bd1 100644
 --- a/app/settings.css
 +++ b/app/settings.css
 @@ -1759,6 +1759,20 @@
@@ -1187,8 +1187,8 @@ index 835b99b..4dbbbb1 100644
 +
  /* The page scrolls across the dialog's full width, so its scrollbar sits at the
     dialog's edge; only the content keeps a readable column, centered so a wide
-    dialog leaves its spare width on both sides. */
-@@ -2918,3 +2932,25 @@ select.mcp-add-input {
+    dialog leaves its spare width on both sides. This is the page's one width:
+@@ -2928,3 +2942,25 @@ select.mcp-add-input {
      }
    }
  }
@@ -1215,10 +1215,10 @@ index 835b99b..4dbbbb1 100644
 +  min-width: 0;
 +}
 diff --git a/components/AppShell.tsx b/components/AppShell.tsx
-index 4becc5e..71d6793 100644
+index 62df342..9980e3f 100644
 --- a/components/AppShell.tsx
 +++ b/components/AppShell.tsx
-@@ -56,6 +56,7 @@ import { startPageVisibilityTracking } from "@/lib/page-debug";
+@@ -58,6 +58,7 @@ import { startPageVisibilityTracking } from "@/lib/page-debug";
  import type { DebugClientSession } from "@/lib/debug-types";
  import { getInitialNavigation, linkedSessionId, withTabOpen } from "@/lib/initial-navigation";
  import { SIDEBAR_SETTLE_MS, sidebarOpenAtBreakpoint, sidebarSearchQuery, toggleSidebarOpen } from "@/lib/sidebar-open";
@@ -1226,7 +1226,7 @@ index 4becc5e..71d6793 100644
  import { forgetRequestedCwd } from "@/lib/forget-requested-cwd";
  import { clearTabOpenSession, getTabOpen, setTabOpenNewSession, setTabOpenSession } from "@/lib/tab-session";
  import { mergeCatalogRow } from "./session-catalog-helpers";
-@@ -138,7 +139,7 @@ const subscribeNowhere = () => () => {};
+@@ -140,7 +141,7 @@ const subscribeNowhere = () => () => {};
  /** No toolbar feed to watch (no chat shown, or another session's): its state is the empty one. */
  const subscribeToNothing = () => () => {};
  
@@ -1235,7 +1235,7 @@ index 4becc5e..71d6793 100644
    const router = useRouter();
    const searchParams = useSearchParams();
    const [initialNavigation, setInitialNavigation] = useState(() => getInitialNavigation(searchParams));
-@@ -301,7 +302,7 @@ export function AppShell() {
+@@ -303,7 +304,7 @@ export function AppShell() {
      setSearchTarget((current) => current === target ? null : current);
    }, []);
    const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
@@ -1244,9 +1244,9 @@ index 4becc5e..71d6793 100644
    const [settingsModelsTarget, setSettingsModelsTarget] = useState<ModelsSettingsTarget | null>(null);
    // The plain Settings button opens a phone's Settings on its list of sections; shortcuts open theirs.
    const [settingsOpenAtHome, setSettingsOpenAtHome] = useState(false);
-@@ -1836,6 +1837,24 @@ export function AppShell() {
-   ) : null;
-   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
+@@ -1849,6 +1850,24 @@ export function AppShell() {
+     },
+   );
    const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
 +  // /paseo/setup redirects to /?cwd=…&settings=plugins: once a project is open, open Settings › Plugins one time and
 +  // drop the parameter (lib/paseo-setup.ts). Left in the address, the sidebar's ?sidebar=collapsed rewrite or a
@@ -3175,10 +3175,10 @@ index 176cde3..60cdc51 100644
 +  assert.doesNotMatch(panelSource, /settings\.paseo/);
 +});
 diff --git a/components/SettingsPanel.tsx b/components/SettingsPanel.tsx
-index 1b7936a..96e5bf7 100644
+index 54ce585..ebaedc7 100644
 --- a/components/SettingsPanel.tsx
 +++ b/components/SettingsPanel.tsx
-@@ -40,6 +40,8 @@ import { SkillsConfig } from "./SkillsConfig";
+@@ -41,6 +41,8 @@ import { SkillsConfig } from "./SkillsConfig";
  import { AgentsConfig } from "./AgentsConfig";
  import { PluginsConfig } from "./PluginsConfig";
  import { McpConfig } from "./McpConfig";
@@ -3187,7 +3187,7 @@ index 1b7936a..96e5bf7 100644
  import { ConfigButton, ConfigDetailNavigationContext, ConfigSwitch, type ConfigDetailNavigation } from "./SettingsUi";
  import { FontSettings } from "./FontSettings";
  import { HttpProxyForm } from "./HttpProxyForm";
-@@ -764,6 +766,8 @@ export function SettingsPanel({
+@@ -761,6 +763,8 @@ export function SettingsPanel({
      { id: "agents", label: t("common.agents") },
      { id: "plugins", label: t("common.plugins") },
      { id: "mcp", label: t("settings.mcp") },
@@ -3196,7 +3196,7 @@ index 1b7936a..96e5bf7 100644
    ] as const).map((item) => ({ ...item, requiresProject: settingsSectionRequiresProject(item.id) }));
    const sectionRequiresProject = settingsSectionRequiresProject(section);
    const isPhone = useIsMobile();
-@@ -965,6 +969,8 @@ export function SettingsPanel({
+@@ -962,6 +966,8 @@ export function SettingsPanel({
            {cwd && sectionHost("plugins", <PluginsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} />)}
            {/* No project needed: the global mcp.json is listed alone, and a project adds its group. */}
            {sectionHost("mcp", <McpConfig embedded key={cwd ?? ""} cwd={cwd} trust={projectTrust} onTrustProject={onOpenTrustDialog} onProjectTrustChanged={onProjectTrustChanged} onClose={onClose} />)}
@@ -3218,10 +3218,10 @@ index 6b71f04..ec38027 100644
    return <svg {...common}><path d="M9 7V2M15 7V2M6 13V8a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v5a6 6 0 0 1-12 0ZM12 19v3" /></svg>;
  }
 diff --git a/docs/agents/settings-ui.md b/docs/agents/settings-ui.md
-index 112847a..3e9805f 100644
+index 9497021..8c729da 100644
 --- a/docs/agents/settings-ui.md
 +++ b/docs/agents/settings-ui.md
-@@ -15,6 +15,7 @@
+@@ -16,6 +16,7 @@
  ## Plugins and skills
  - `/api/plugins` uses pi's `SettingsManager` + `DefaultPackageManager` for global/project package install, remove, update, enable and disable; disabling writes empty `extensions/skills/prompts/themes` arrays to the package entry. Remove drops the entry whose source matches the listed one exactly and then calls `remove()` (which uninstalls only npm and git sources), not `removeAndPersist()`: that takes CLI input, a local path relative to the cwd, while settings.json stores it relative to its own folder, so a relative local package never matched and stayed. A source the scope does not configure answers 404. `update()` reads a source the same way, so a local package's Update skips it: pi updates only npm and git sources. Every POST drops the provider routes' shared runtime, since a package can add or drop a provider ([models.md](models.md), Auth and model config). `/api/plugins/check` (`lib/plugin-updates.ts`) runs `npm view` in the selected folder, as pi does, so npm reads that project's `.npmrc` whether or not it is trusted, and `.npmrc` expands `${VAR}` from the child's environment into the registry it names. Its `npm` and `git` children therefore get `updateCheckEnvironment()`, the host environment without `PORT`, `NODE_ENV`, `NEXT_*` and `PI_WEB_PASSWORD` (ADR 0001).
  - **Standalone extensions** (top-level, from `extensions/` or a settings path; #2162) have a switch in their detail header, with the package switch's busy, message and Reload session flow. `enable-extension` / `disable-extension` do what `pi config` does (`toggleTopLevelResource()`): the pattern is the path relative to the resource's `baseDir`, else the scope's settings folder (agent dir or `.pi`); every `+`/`-`/`!` entry whose target is that pattern goes (a plain entry stays: it is what lists a settings path, and the TUI's user-scope toggle dropping it loses the extension) and one `+pattern` / `-pattern` is appended to that scope's `extensions` through `setExtensionPaths()` / `setProjectExtensionPaths()`. The route resolves the listing first and writes only a path it lists for that scope (404 otherwise); a project one needs trust like a project package. They have no group switch: the Extensions group mixes both scopes.
@@ -3229,7 +3229,7 @@ index 112847a..3e9805f 100644
  - `/api/skills` lists through `DefaultResourceLoader`, so settings paths, package skills and project `.agents/skills` appear as the runtime sees them. The loader takes `noExtensions: true` (`lib/skills-service.ts`, #1226): extensions add skills only through `resources_discover` at `session_start`, which a listing never runs, so importing them added nothing and blocked the event loop on every Skills open, skill click and slash-palette open. Skills an extension discovers never showed there, before or since. Even an empty extension load re-keys the SDK's one-cwd factory cache, so a listing for a folder other than the running sessions' still makes their next start re-import. The detail pane lazily reads a selected skill through `/api/skills/content` and renders its post-frontmatter instructions as Markdown; that route permits only an exact file path returned by the same runtime loader and caps the regular-file read at 1 MiB, rather than becoming a general Markdown-file reader. Toggling a skill edits only the `disable-model-invocation` frontmatter key of its `SKILL.md`, so user formatting survives. `PATCH /api/skills` takes the panel's `cwd` and, like the content route, edits only a `filePath` the loader returns for it (#2003): a skill linked in from any folder, by its folder or by its file, switches, and the write lands on the file pi read it from, while `auth.json`, settings or a skill's other Markdown never get a frontmatter block. It checks no real path: a link to the skill's folder already lands anywhere, and the loader only returns a Markdown file with a frontmatter `description`. A write refused with `EACCES`/`EPERM`/`EROFS` answers 409 `code: "read_only"`, which the panel shows as `skills.readOnly`; the batch (`filePaths`) reports the same per file. `/api/skills/install` shells through `npx skills add ... --agent pi`; project installs run in the selected cwd. Every `npx` child (`runNpx()`: install, update, the search fallback) gets `npxEnvironment()`, the host environment without `PORT`, `NODE_ENV`, `NEXT_*` and the `PI_WEB_PASSWORD` login secret, as project commands do (ADR 0001): the package it runs is third-party code fetched from npm.
  - **Skill diagnostics.** The Skills footer shows the `diagnostics` of the same `/api/skills` answer, what pi's TUI prints as `[Skill warnings]`, the way the Plugins footer shows its own: available updates first, otherwise a count that opens one line each. A `SKILL.md` without a description, or a second skill of one name, is otherwise only missing from the list. A collision's `path` is the file pi skipped, with nothing wrong in it, so `skillDiagnosticText()` words that line from `collision`: which copy was kept and which was skipped. They follow the folder and its trust, and leave out a collision with a skill an extension adds, since the listing loads no extensions.
  - **Skill documents.** A local link in the instructions (`MarkdownBody`'s `onNavigateLink`) opens that file in the same Instructions field. `resolveSkillLink()` resolves it from the linking document's folder, as pi resolves a skill's relative paths; `SkillDetail` keeps a stack of the documents opened, the last one shown under one Back button and its relative path. Switching skills remounts `SkillDetail`, emptying the stack. A link or Back brings the field's top, or the `#heading`, into view once the document shows: Back lands at the previous document's top, nothing saves a scroll position. A link to the skill file itself reads it without `document`. The client refuses nothing: an absolute path or a `..` past the folder goes to the route, whose message shows under Back.
-@@ -35,3 +36,11 @@
+@@ -36,3 +37,11 @@
  - **Every add pane chooses global or project in one place:** a `ConfigSaveTarget` (scope switch aria-labelled `config.saveTo`, plus the path that choice writes to) first under the pane's title, where a detail pane shows its `ConfigScopeTag` and path. Skills, Plugins and MCP get it through `ConfigAddSourceHeading` (title, the catalog links at its right, then the save target); Sub-agents put it in the detail header in place of the tag while creating. The submit button stays where its flow needs it (Install under the source box or on each skill result, Save in the footer, Add at the end of the MCP form), with why it waits beside it, not under the save target. The path is shown whole, never cut short: it wraps after a separator (`<wbr>`), then anywhere. Sub-agents offer both scopes whatever the folder's trust: profiles are not project resources that wait for it.
  - **Why a control is unavailable is visible text** — a scope switch's `disabledReason` (under the switch's whole line, so controls passed as its `children` stay level with it), the note under a detail header, a footer summary that opens its diagnostics — never only a `title` tooltip, which a touch screen cannot show.
  - `ConfigTrustNotice` shows its button only when given `onTrust`; Settings › MCP passes AppShell's trust dialog through `SettingsPanel` (see **Trust from Settings** in [mcp-settings.md](mcp-settings.md)). Skills and Plugins take the page's `trust` and reload after a decision but have no Trust button; adding one needs `onOpenTrustDialog` passed to them and `mcpProjectTrustable()`'s rule.
@@ -3779,7 +3779,7 @@ index a0730c2..bd8420d 100644
  
  /** One package of a bulk enable/disable; `error` means it was left as it was. */
 diff --git a/lib/i18n/messages/ar.ts b/lib/i18n/messages/ar.ts
-index 95b4ee9..88c681d 100644
+index 98c51c2..93ba140 100644
 --- a/lib/i18n/messages/ar.ts
 +++ b/lib/i18n/messages/ar.ts
 @@ -5,6 +5,62 @@ export const arLocale: LocalePlugin = {
@@ -3846,7 +3846,7 @@ index 95b4ee9..88c681d 100644
      "common.language": "اللغة",
      "common.models": "النماذج",
 diff --git a/lib/i18n/messages/en.ts b/lib/i18n/messages/en.ts
-index 902023c..edd1a9a 100644
+index d15271e..8275200 100644
 --- a/lib/i18n/messages/en.ts
 +++ b/lib/i18n/messages/en.ts
 @@ -5,6 +5,62 @@ import type { LocalePlugin } from "../types";
@@ -3913,7 +3913,7 @@ index 902023c..edd1a9a 100644
    "common.language": "Language",
    "common.models": "Models",
 diff --git a/lib/i18n/messages/ko.ts b/lib/i18n/messages/ko.ts
-index 8f7aa24..4301e51 100644
+index 8b827dc..00e791d 100644
 --- a/lib/i18n/messages/ko.ts
 +++ b/lib/i18n/messages/ko.ts
 @@ -5,6 +5,62 @@ export const koLocale: LocalePlugin = {
@@ -3980,7 +3980,7 @@ index 8f7aa24..4301e51 100644
      "common.language": "언어",
      "common.models": "모델",
 diff --git a/lib/i18n/messages/ru.ts b/lib/i18n/messages/ru.ts
-index 02f182b..05ca9c0 100644
+index e859875..bbcb2c2 100644
 --- a/lib/i18n/messages/ru.ts
 +++ b/lib/i18n/messages/ru.ts
 @@ -5,6 +5,62 @@ export const ruLocale: LocalePlugin = {
@@ -4047,7 +4047,7 @@ index 02f182b..05ca9c0 100644
      "common.language": "Язык",
      "common.models": "Модели",
 diff --git a/lib/i18n/messages/zh-CN.ts b/lib/i18n/messages/zh-CN.ts
-index a57155e..438ae1e 100644
+index 390fca7..0081b1f 100644
 --- a/lib/i18n/messages/zh-CN.ts
 +++ b/lib/i18n/messages/zh-CN.ts
 @@ -5,6 +5,62 @@ export const zhCNLocale: LocalePlugin = {
@@ -4114,7 +4114,7 @@ index a57155e..438ae1e 100644
      "common.language": "语言",
      "common.models": "模型",
 diff --git a/lib/i18n/messages/zh-TW.ts b/lib/i18n/messages/zh-TW.ts
-index 0bcbe36..7489732 100644
+index 8b83c1f..d2a85d9 100644
 --- a/lib/i18n/messages/zh-TW.ts
 +++ b/lib/i18n/messages/zh-TW.ts
 @@ -5,6 +5,62 @@ export const zhTWLocale: LocalePlugin = {
@@ -5809,10 +5809,37 @@ index 0000000..9ab367a
 +  return serializeByKey(Symbol.for("pi-web:plugin-package-lifecycle"), "packages", task);
 +}
 diff --git a/lib/request-security.ts b/lib/request-security.ts
-index 2edbf4e..41a0f3f 100644
+index 8ca5167..dc96c46 100644
 --- a/lib/request-security.ts
 +++ b/lib/request-security.ts
-@@ -54,7 +54,9 @@ function configuredHostnamesFromEnvironment(): string[] {
+@@ -45,6 +45,26 @@ function isLoopbackHostname(hostname: string): boolean {
+   return hostname === "localhost" || hostname.endsWith(".localhost");
+ }
+ 
++function isLoopbackAddress(value: string): boolean {
++  const address = normalizeHostname(value.trim()).replace(/^::ffff:/, "");
++  return address === "::1" || (isIP(address) === 4 && address.startsWith("127."));
++}
++
++/**
++ * Opt-in, for a host that serves Pi Web without a password to this machine only
++ * (PI_WEB_LOOPBACK_HOSTS_ONLY=1; unset keeps the upstream rule): only this
++ * machine's own names. A program that forwards another address of the machine
++ * to 127.0.0.1 (tailscale serve) keeps the Host the device asked for, often an
++ * IP literal, and names the device in X-Forwarded-For; both are refused, as any
++ * name outside the list is. Do not set it behind a reverse proxy that adds its
++ * own X-Forwarded-For: every request would be refused.
++ */
++function isLoopbackOnlyRequest(request: Request, hostname: string): boolean {
++  if (hostname !== "localhost" && hostname !== "127.0.0.1" && hostname !== "::1") return false;
++  const forwardedFor = request.headers.get("x-forwarded-for");
++  return forwardedFor === null || forwardedFor.split(",").every(isLoopbackAddress);
++}
++
+ function configuredHostnamesFromEnvironment(): string[] {
+   return [
+     process.env.PI_WEB_HOSTNAME,
+@@ -54,7 +74,9 @@ function configuredHostnamesFromEnvironment(): string[] {
  
  function canonicalOrigin(value: string): string | null {
    try {
@@ -5823,10 +5850,18 @@ index 2edbf4e..41a0f3f 100644
    } catch {
      return null;
    }
-@@ -155,7 +157,8 @@ export function isApiRequestOriginAllowed(request: Request): boolean {
+@@ -116,6 +138,7 @@ export function isApiRequestHostAllowed(
+   const host = request.headers.get("host");
+   const hostname = host ? hostnameFromAuthority(host) : null;
+   if (!hostname) return false;
++  if (process.env.PI_WEB_LOOPBACK_HOSTS_ONLY === "1") return isLoopbackOnlyRequest(request, hostname);
+   if (isLoopbackHostname(hostname) || isIP(hostname)) return true;
+ 
+   return configuredHostnames.some(
+@@ -161,7 +184,8 @@ export function isApiRequestOriginAllowed(request: Request): boolean {
    const origin = request.headers.get("origin");
    const fetchSite = request.headers.get("sec-fetch-site");
-   if (fetchSite === "cross-site") return false;
+   if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
 -  if (!origin) return true;
 +  if (origin === null) return true;
 +  if (!origin || canonicalOrigin(origin) === null) return false;
@@ -5901,24 +5936,19 @@ index 566fcb0..a6fcd5a 100644
          source: "/sw.js",
          headers: [
 diff --git a/package-lock.json b/package-lock.json
-index 7b24e27..53cf3de 100644
+index 377133e..c6d8206 100644
 --- a/package-lock.json
 +++ b/package-lock.json
-@@ -23,11 +23,11 @@
+@@ -23,7 +23,7 @@
          "js-yaml": "^5.2.3",
          "next": "16.5.1",
          "node-pty": "1.2.0-beta.15",
--        "parse5": "^7.3.0",
+-        "parse5": "^8.1.1",
 +        "parse5": "8.1.1",
          "proper-lockfile": "4.1.2",
          "react": "^19.3.1",
          "react-dom": "^19.3.1",
--        "semver": "7.8.5",
-+        "semver": "7.8.6",
-         "typebox": "1.3.27",
-         "undici": "8.12.4",
-         "web-push": "^3.6.7"
-@@ -530,9 +530,9 @@
+@@ -531,9 +531,9 @@
        }
      },
      "node_modules/@babel/core/node_modules/semver": {
@@ -5931,7 +5961,7 @@ index 7b24e27..53cf3de 100644
        "dev": true,
        "license": "ISC",
        "bin": {
-@@ -574,9 +574,9 @@
+@@ -575,9 +575,9 @@
        }
      },
      "node_modules/@babel/helper-compilation-targets/node_modules/semver": {
@@ -5944,297 +5974,7 @@ index 7b24e27..53cf3de 100644
        "dev": true,
        "license": "ISC",
        "bin": {
-@@ -1523,9 +1523,6 @@
-       "cpu": [
-         "arm"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "LGPL-3.0-or-later",
-       "optional": true,
-       "os": [
-@@ -1542,9 +1539,6 @@
-       "cpu": [
-         "arm64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "LGPL-3.0-or-later",
-       "optional": true,
-       "os": [
-@@ -1561,9 +1555,6 @@
-       "cpu": [
-         "ppc64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "LGPL-3.0-or-later",
-       "optional": true,
-       "os": [
-@@ -1580,9 +1571,6 @@
-       "cpu": [
-         "riscv64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "LGPL-3.0-or-later",
-       "optional": true,
-       "os": [
-@@ -1599,9 +1587,6 @@
-       "cpu": [
-         "s390x"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "LGPL-3.0-or-later",
-       "optional": true,
-       "os": [
-@@ -1618,9 +1603,6 @@
-       "cpu": [
-         "x64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "LGPL-3.0-or-later",
-       "optional": true,
-       "os": [
-@@ -1637,9 +1619,6 @@
-       "cpu": [
-         "arm64"
-       ],
--      "libc": [
--        "musl"
--      ],
-       "license": "LGPL-3.0-or-later",
-       "optional": true,
-       "os": [
-@@ -1656,9 +1635,6 @@
-       "cpu": [
-         "x64"
-       ],
--      "libc": [
--        "musl"
--      ],
-       "license": "LGPL-3.0-or-later",
-       "optional": true,
-       "os": [
-@@ -1675,9 +1651,6 @@
-       "cpu": [
-         "arm"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "Apache-2.0",
-       "optional": true,
-       "os": [
-@@ -1700,9 +1673,6 @@
-       "cpu": [
-         "arm64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "Apache-2.0",
-       "optional": true,
-       "os": [
-@@ -1725,9 +1695,6 @@
-       "cpu": [
-         "ppc64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "Apache-2.0",
-       "optional": true,
-       "os": [
-@@ -1750,9 +1717,6 @@
-       "cpu": [
-         "riscv64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "Apache-2.0",
-       "optional": true,
-       "os": [
-@@ -1775,9 +1739,6 @@
-       "cpu": [
-         "s390x"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "Apache-2.0",
-       "optional": true,
-       "os": [
-@@ -1800,9 +1761,6 @@
-       "cpu": [
-         "x64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "Apache-2.0",
-       "optional": true,
-       "os": [
-@@ -1825,9 +1783,6 @@
-       "cpu": [
-         "arm64"
-       ],
--      "libc": [
--        "musl"
--      ],
-       "license": "Apache-2.0",
-       "optional": true,
-       "os": [
-@@ -1850,9 +1805,6 @@
-       "cpu": [
-         "x64"
-       ],
--      "libc": [
--        "musl"
--      ],
-       "license": "Apache-2.0",
-       "optional": true,
-       "os": [
-@@ -2129,9 +2081,6 @@
-       "cpu": [
-         "arm64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2145,9 +2094,6 @@
-       "cpu": [
-         "arm64"
-       ],
--      "libc": [
--        "musl"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2161,9 +2107,6 @@
-       "cpu": [
-         "riscv64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2177,9 +2120,6 @@
-       "cpu": [
-         "x64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2193,9 +2133,6 @@
-       "cpu": [
-         "x64"
-       ],
--      "libc": [
--        "musl"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2277,9 +2214,6 @@
-       "cpu": [
-         "arm64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2296,9 +2230,6 @@
-       "cpu": [
-         "arm64"
-       ],
--      "libc": [
--        "musl"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2315,9 +2246,6 @@
-       "cpu": [
-         "x64"
-       ],
--      "libc": [
--        "glibc"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2334,9 +2262,6 @@
-       "cpu": [
-         "x64"
-       ],
--      "libc": [
--        "musl"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2716,9 +2641,6 @@
-         "arm64"
-       ],
-       "dev": true,
--      "libc": [
--        "glibc"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2736,9 +2658,6 @@
-         "arm64"
-       ],
-       "dev": true,
--      "libc": [
--        "musl"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2756,9 +2675,6 @@
-         "x64"
-       ],
-       "dev": true,
--      "libc": [
--        "glibc"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -2776,9 +2692,6 @@
-         "x64"
-       ],
-       "dev": true,
--      "libc": [
--        "musl"
--      ],
-       "license": "MIT",
-       "optional": true,
-       "os": [
-@@ -5437,9 +5350,9 @@
+@@ -5438,9 +5438,9 @@
        }
      },
      "node_modules/dompurify": {
@@ -6247,24 +5987,7 @@ index 7b24e27..53cf3de 100644
        "dev": true,
        "license": "(MPL-2.0 OR Apache-2.0)",
        "optionalDependencies": {
-@@ -5509,12 +5422,12 @@
-       }
-     },
-     "node_modules/entities": {
--      "version": "6.0.1",
--      "resolved": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
--      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
-+      "version": "9.0.0",
-+      "resolved": "https://registry.npmjs.org/entities/-/entities-9.0.0.tgz",
-+      "integrity": "sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==",
-       "license": "BSD-2-Clause",
-       "engines": {
--        "node": ">=0.12"
-+        "node": ">=20.19.0"
-       },
-       "funding": {
-         "url": "https://github.com/fb55/entities?sponsor=1"
-@@ -5699,14 +5612,16 @@
+@@ -5700,14 +5700,16 @@
        }
      },
      "node_modules/es-toolkit": {
@@ -6285,7 +6008,7 @@ index 7b24e27..53cf3de 100644
        ]
      },
      "node_modules/escalade": {
-@@ -6018,9 +5933,9 @@
+@@ -6019,9 +6021,9 @@
        }
      },
      "node_modules/eslint-config-next/node_modules/semver": {
@@ -6298,90 +6021,7 @@ index 7b24e27..53cf3de 100644
        "dev": true,
        "license": "ISC",
        "bin": {
-@@ -6857,16 +6772,16 @@
-       }
-     },
-     "node_modules/hast-util-from-html": {
--      "version": "2.0.3",
--      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.0.3.tgz",
--      "integrity": "sha512-CUSRHXyKjzHov8yKsQjGOElXy/3EKpyX56ELnkHH34vDVw1N1XSQ1ZcAvTyAPtGqLTuKP/uxM+aLkSPqF/EtMw==",
-+      "version": "2.1.0",
-+      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.1.0.tgz",
-+      "integrity": "sha512-873p9AuH93gBnATbH8rU3YvjTKxyrIeWd/M9tiLMzn3G82Os0xhQurctfnbYUSrDXoyjbJGpJ2qmTpefMw7ZaQ==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-         "@types/hast": "^3.0.0",
-         "devlop": "^1.1.0",
-         "hast-util-from-parse5": "^8.0.0",
--        "parse5": "^7.0.0",
-+        "parse5": "^8.0.0",
-         "vfile": "^6.0.0",
-         "vfile-message": "^4.0.0"
-       },
-@@ -6942,9 +6857,9 @@
-       }
-     },
-     "node_modules/hast-util-raw": {
--      "version": "9.1.0",
--      "resolved": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.1.0.tgz",
--      "integrity": "sha512-Y8/SBAHkZGoNkpzqqfCldijcuUKh7/su31kEBp67cFY09Wy0mTRgtsLYsiIxMJxlu0f6AA5SUTbDR8K0rxnbUw==",
-+      "version": "9.2.2",
-+      "resolved": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.2.2.tgz",
-+      "integrity": "sha512-JAT3l8Hv/HxrKo/6IyR5kz/5HYgrBHgT7NNTqFEQS+zngD8qVprN746bvWw2CdfIArPQBqJzCxMuJ5W7uCNd/g==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-@@ -6955,7 +6870,7 @@
-         "hast-util-to-parse5": "^8.0.0",
-         "html-void-elements": "^3.0.0",
-         "mdast-util-to-hast": "^13.0.0",
--        "parse5": "^7.0.0",
-+        "parse5": "^8.1.0",
-         "unist-util-position": "^5.0.0",
-         "unist-util-visit": "^5.0.0",
-         "vfile": "^6.0.0",
-@@ -8153,9 +8068,6 @@
-         "arm64"
-       ],
-       "dev": true,
--      "libc": [
--        "glibc"
--      ],
-       "license": "MPL-2.0",
-       "optional": true,
-       "os": [
-@@ -8177,9 +8089,6 @@
-         "arm64"
-       ],
-       "dev": true,
--      "libc": [
--        "musl"
--      ],
-       "license": "MPL-2.0",
-       "optional": true,
-       "os": [
-@@ -8201,9 +8110,6 @@
-         "x64"
-       ],
-       "dev": true,
--      "libc": [
--        "glibc"
--      ],
-       "license": "MPL-2.0",
-       "optional": true,
-       "os": [
-@@ -8225,9 +8131,6 @@
-         "x64"
-       ],
-       "dev": true,
--      "libc": [
--        "musl"
--      ],
-       "license": "MPL-2.0",
-       "optional": true,
-       "os": [
-@@ -9770,9 +9673,9 @@
+@@ -9771,9 +9773,9 @@
        }
      },
      "node_modules/node-exports-info/node_modules/semver": {
@@ -6394,57 +6034,7 @@ index 7b24e27..53cf3de 100644
        "dev": true,
        "license": "ISC",
        "bin": {
-@@ -10124,12 +10027,12 @@
-       "license": "MIT"
-     },
-     "node_modules/parse5": {
--      "version": "7.3.0",
--      "resolved": "https://registry.npmjs.org/parse5/-/parse5-7.3.0.tgz",
--      "integrity": "sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==",
-+      "version": "8.1.1",
-+      "resolved": "https://registry.npmjs.org/parse5/-/parse5-8.1.1.tgz",
-+      "integrity": "sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==",
-       "license": "MIT",
-       "dependencies": {
--        "entities": "^6.0.0"
-+        "entities": "^9.0.0"
-       },
-       "funding": {
-         "url": "https://github.com/inikulin/parse5?sponsor=1"
-@@ -10974,9 +10877,9 @@
-       "license": "MIT"
-     },
-     "node_modules/semver": {
--      "version": "7.8.5",
--      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
--      "integrity": "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==",
-+      "version": "7.8.6",
-+      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
-+      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
-       "license": "ISC",
-       "bin": {
-         "semver": "bin/semver.js"
-@@ -11091,19 +10994,6 @@
-         }
-       }
-     },
--    "node_modules/sharp/node_modules/semver": {
--      "version": "7.8.6",
--      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
--      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
--      "license": "ISC",
--      "optional": true,
--      "bin": {
--        "semver": "bin/semver.js"
--      },
--      "engines": {
--        "node": ">=10"
--      }
--    },
-     "node_modules/shebang-command": {
-       "version": "2.0.0",
-       "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
-@@ -12259,9 +12149,9 @@
+@@ -12254,9 +12256,9 @@
        }
      },
      "node_modules/ws": {
@@ -6458,24 +6048,19 @@ index 7b24e27..53cf3de 100644
        "engines": {
          "node": ">=10.0.0"
 diff --git a/package.json b/package.json
-index fa7c547..e6ef2b1 100644
+index c0de25e..a2f55e2 100644
 --- a/package.json
 +++ b/package.json
-@@ -64,11 +64,11 @@
+@@ -64,7 +64,7 @@
      "js-yaml": "^5.2.3",
      "next": "16.5.1",
      "node-pty": "1.2.0-beta.15",
--    "parse5": "^7.3.0",
+-    "parse5": "^8.1.1",
 +    "parse5": "8.1.1",
      "proper-lockfile": "4.1.2",
      "react": "^19.3.1",
      "react-dom": "^19.3.1",
--    "semver": "7.8.5",
-+    "semver": "7.8.6",
-     "typebox": "1.3.27",
-     "undici": "8.12.4",
-     "web-push": "^3.6.7"
-@@ -106,6 +106,16 @@
+@@ -107,6 +107,16 @@
      "typescript": "^5"
    },
    "overrides": {

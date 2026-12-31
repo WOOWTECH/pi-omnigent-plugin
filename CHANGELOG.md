@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.53-antigravity.0 (unpublished draft)
+
+All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
+
+- Both Pi Web adapters are rebuilt on `agegr/pi-web` **0.26.1** (commit `5e5d582f24409adcbe4f81cdb22e485f3bc66696`) instead of 0.25.0 (`167d493f…`). `bin/install-ui.mjs` (`PI_WEB_BASE`, `PI_WEB_VERSION`), `src/ui-retention.mjs` (0.26.1 added; 0.25.0 and 0.10.0 builds stay reclaimable) and both CI Pi Web jobs move with it.
+- How: the combined adapter starts from the one the native kit already built and tested on 0.26.1 (Woow_native_os_pi_agent#51, a port of `56e35da1…`), plus the 0.3.52 change (no Omnigent hint under "Get started"). The Omnigent-only adapter is the 0.3.52 one cherry-picked onto 0.26.1; only `package.json`/`package-lock.json` conflicted and take the combined adapter's bytes. Check: for every file, the difference between the Omnigent-only and the combined adapter is the same set of lines at 0.26.1 as at 0.25.0. Apart from package files the added content is line-for-line the 0.3.52 adapters.
+- Package files: upstream 0.26.1 already has `semver` 7.8.6, `parse5` 8.1.1 and Pi SDK 1.12.0 (which declares semver 7.8.6), so the patches carry fewer bumps; the overrides (`dompurify` 3.5.1, `ws` 8.23.1, `es-toolkit` 1.53.1, `hast-util-raw` 9.2.2, `hast-util-from-html` 2.1.0, `semver@6` 6.3.2) stay. The three patches (Omnigent alone, combined, Agent Connect host) keep byte-identical `package.json` and `package-lock.json`.
+- Combined adapter only (through the Agent Connect host file `lib/request-security.ts`): an opt-in rule, `PI_WEB_LOOPBACK_HOSTS_ONLY=1`, accepts only `localhost`/`127.0.0.1`/`::1` Hosts and a loopback-only `X-Forwarded-For`; unset keeps the upstream behaviour. It is for a host that serves Pi Web without a password to this machine only (the native kit with access from other devices off; Woow_native_os_pi_agent#53). Do not set it behind a reverse proxy that adds `X-Forwarded-For`.
+- Pairing: only Agent Connect `0.1.35-antigravity.0` (source `38c862e45a1bd0a09522b6afc6c564f0718f772a`, the head of draft WOOWTECH/pi-paseo-plugin#39, not merged; reproducible archive `e7b957bc…`; host patch `42a9327a…`, its first on 0.26.1). `compatiblePackageVersions` stays empty; 0.1.34-antigravity.0 (0.25.0 host patch) is refused, so the pair rolls back together to 0.3.52-antigravity.0 with 0.1.34-antigravity.0.
+- Digests: `adapter.patch` `4dd7614c…`, `combined.adapter.patch` `a7707aad…` (were `b9b2d93c…`/`35b52795…`). Release-pinning consumers (the native kit) move the Omnigent package version, `PIN_OMNIGENT_UI_SHA256` and the Agent Connect pin together, and can then drop their own Pi Web 0.26.1 adapter.
+- Tests: `tests/combined-meta.test.mjs` (0.26.1 base, 0.1.35 pairing), `tests/sdk14-consumer.test.mjs` (Pi SDK 1.12.0), version bumps in `tests/maintenance-integration.test.mjs`.
+
 ## 0.3.52-antigravity.0 (unpublished draft)
 
 All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.

@@ -16,7 +16,7 @@ test(`${web ? 'Pi Web' : 'The plugin development install'} and its Pi SDK load s
   assert.equal(fromSdk('./package.json').name, sdkName);
   assert.equal(fromRoot.resolve('semver/package.json'), path.join(root, 'node_modules/semver/package.json'));
 
-  // The SDK manifest still declares 7.8.5. A stale nested copy can shadow the root override.
+  // Pi SDK 1.11.0 declared 7.8.5 and 1.12.0 declares 7.8.6. A stale nested copy can shadow the root override.
   for (const load of [fromRoot, fromSdk]) {
     assert.equal(load('semver/package.json').version, '7.8.6', load.resolve('semver'));
     assert.equal(load('semver').valid('1.2.3-rc.1'), '1.2.3-rc.1');
@@ -60,15 +60,15 @@ test('Pi Web installs the audited es-toolkit, parse5, hast-util-raw, hast-util-f
   assert.ok(semver.gte(mammoth, '1.12.3'), `mammoth ${mammoth} is older than the fixed 1.12.3`);
 });
 
-test('Pi Web SDK 1.11 reads the Omnigent package lifecycle with the secured dependency graph', async t => {
+test('Pi Web SDK 1.12 reads the Omnigent package lifecycle with the secured dependency graph', async t => {
   if(!web){t.skip('Set PI_OMNIGENT_TEST_WEB to the installed Pi Web fixture');return;}
   const manifest=JSON.parse(fs.readFileSync(path.join(web,'node_modules/@earendil-works/pi-coding-agent/package.json')));
-  assert.equal(manifest.version,'1.11.0');
+  assert.equal(manifest.version,'1.12.0');
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'omni-sdk14-'));
   t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
   const agentDir=path.join(home,'agent'),pkg=path.join(home,'plugin');
   fs.mkdirSync(pkg);
-  fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'@woowtech/pi-omnigent-plugin',version:'0.3.52-antigravity.0'}));
+  fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'@woowtech/pi-omnigent-plugin',version:'0.3.53-antigravity.0'}));
   const loc={home,agentDir,root:pkg};
   const env={HOME:home,PI_OMNIGENT_SDK_ROOT:web};
   const sdk=await loadPiSdk({loc,env});

@@ -12,6 +12,7 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 export const RETAINED_PI_WEB_BASES = Object.freeze([
   Object.freeze({ baseCommit: '6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068', piWebVersion: '0.10.0' }),
   Object.freeze({ baseCommit: '167d493f94a52682f70fe63bbc918cd8792886b7', piWebVersion: '0.25.0' }),
+  Object.freeze({ baseCommit: '5e5d582f24409adcbe4f81cdb22e485f3bc66696', piWebVersion: '0.26.1' }),
 ]);
 const knownBase = receipt => RETAINED_PI_WEB_BASES.some(base => receipt.baseCommit === base.baseCommit && receipt.piWebVersion === base.piWebVersion);
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);
