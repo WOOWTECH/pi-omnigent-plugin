@@ -221,8 +221,17 @@ jobs:
           git -C /tmp/pi-paseo fetch --depth=1 https://github.com/WOOWTECH/pi-paseo-plugin.git "$PASEO_REF"
           git -C /tmp/pi-paseo checkout --detach FETCH_HEAD
           node bin/verify-combined.mjs /tmp/pi-paseo
+          # Clone with no system/global git configuration or attributes, as install-ui's own checkout runs in
+          # tests/combined-package-installer.mjs. With the runner's configuration Pi Web 0.26.1's
+          # packaging/easytier/packet-stub/build.cmd was checked out with CRLF, and --prebuilt-root then refused the
+          # tree (PREBUILT_SOURCE_MISMATCH).
+          git config --show-origin --get-regexp '^core\.(autocrlf|eol|attributesfile)$' || true
+          ls -l "$HOME/.config/git/attributes" /etc/gitattributes 2>/dev/null || true
+          mkdir -p "$RUNNER_TEMP/git-home"
+          export HOME="$RUNNER_TEMP/git-home" XDG_CONFIG_HOME="$RUNNER_TEMP/git-home/.config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           git clone https://github.com/agegr/pi-web.git /tmp/pi-web-combined
           git -C /tmp/pi-web-combined checkout --detach 5e5d582f24409adcbe4f81cdb22e485f3bc66696
+          test -z "$(git -C /tmp/pi-web-combined status --porcelain)"
           git -C /tmp/pi-web-combined apply --check "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
           git -C /tmp/pi-web-combined apply "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
           git -C /tmp/pi-web-combined apply --reverse --check "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
