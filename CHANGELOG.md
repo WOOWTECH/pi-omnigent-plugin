@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.46 — draft
+
+All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
+
+- Maintenance release from `v0.3.45` that only follows the new Agent Connect version. Agent Connect 0.1.31 (maintenance release from `v0.1.30`, WOOWTECH/pi-paseo-plugin#40) moves `ws` to 8.23.4, which fixes the four high-severity denial-of-service advisories published on 2026-12-30/31 for `ws` 8.0.0 to 8.23.3; the Paseo daemon's WebSocket server used `ws` 8.23.0 from the runtime lock. Its runtime revision changes to `0.18.1-r1-379bf00e0178`; its `host/adapter.patch` is byte-identical to 0.1.30's, 0.1.29's and 0.1.28's (`22d3a604d0c3ddc9305afe07f9f68524bec906fddb16636c08ac2783b4442a6c`).
+- `combined.adapter-meta.json` pairs `paseo.packageVersion` 0.1.31 and keeps 0.1.30, 0.1.29 and 0.1.28 in `paseo.compatiblePackageVersions`, so a host can update or roll back either package alone. The installer still refuses every other version, including the Antigravity line (0.1.29-antigravity.0 to 0.1.35-antigravity.0), 0.1.31-rc.1 and 0.1.32.
+- Agent Connect source (draft): the head `e83f1e05c2d6d84147190479439b6e1f7af0535d` of WOOWTECH/pi-paseo-plugin#40 on `release/0.1-stable`; candidate archive SHA-256 `9bdd66395bbd5922606816f6e2f4f35141c6d5d139dbe823dcd747b48b994d2e` (`git archive` and `npm pack --ignore-scripts`). Both are draft values: after `v0.1.31` is released, the workflow's default Agent Connect ref and this text must name the commit of the `v0.1.31` tag and the SHA-256 in its `SHA256SUMS`.
+- The SHA-256 of the Omnigent 0.3.46 package is the one in the `SHA256SUMS` asset of release `v0.3.46`.
+- Both Pi Web adapter patches are byte-identical to 0.3.45 (`adapter.patch` `19b0751f…`, `combined.adapter.patch` `5762db12…`). No plugin code change; the Omnigent pin stays 0.16.0.
+
 ## 0.3.45 — draft
 
 All of this was written by an AI assistant and has not been read or reviewed by a person; no platform, image or production acceptance is claimed.
