@@ -287,6 +287,14 @@ jobs:
             git -C /tmp/pi-web-combined diff --stat --summary -- "$file" || true
             git -C /tmp/pi-web-combined log -1 --format='%H %cI' -- "$file" || true
           done < "$RUNNER_TEMP/extra-files.txt"
+          # The same comparison install-ui makes: a fresh, isolated checkout of the base with the patch applied.
+          fresh="$RUNNER_TEMP/fresh-checkout"
+          HOME="$RUNNER_TEMP/git-home" XDG_CONFIG_HOME="$RUNNER_TEMP/git-home/.config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            sh -c 'git clone --quiet --no-hardlinks --no-checkout -- /tmp/pi-web-combined "$1" && git -C "$1" checkout --quiet --detach 5e5d582f24409adcbe4f81cdb22e485f3bc66696 && git -C "$1" apply "$2"' \
+            sh "$fresh" "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch"
+          diff -rq --exclude=node_modules --exclude=.next --exclude=.git /tmp/pi-web-combined "$fresh" > "$RUNNER_TEMP/fresh-diff.txt" || true
+          echo "differences from a fresh patched checkout:"; cat "$RUNNER_TEMP/fresh-diff.txt"
+          grep '^Files ' "$RUNNER_TEMP/fresh-diff.txt" | head -5 | while read -r _ left _ right _; do diff -u "$right" "$left" | head -40 || true; done
       - name: Real packed-package installer acceptance
         shell: bash
         run: |
