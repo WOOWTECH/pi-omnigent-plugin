@@ -16,12 +16,12 @@
   },
   "patchSha256": "ed65858e1219917142f5cb547899a05afa8c0e6de7e4719457fa2a46e74b7814",
   "draftProvenance": {
-    "sourceCommit": "c5e23c1428ef9596e6fb91acd8f60ed5a0dd30da",
-    "archiveSha256": "2e716f35b6d6c189b13f0b6f5885aae439965624da7fc5f70f851bc05181cdcc",
+    "sourceCommit": "f470de11074d0c23c3dc65f8dd728ec6fab2ff85",
+    "archiveSha256": "19eff8b97370c8582460f26f2c950d38f0f9d6a0b38491e9aa2cf74511199dc6",
     "runtimeVersion": "0.18.1",
     "runtimeRevision": "0.18.1-r1-650ff47586d4",
     "runtimeLockSha256": "650ff47586d46437f4c838fbd43af5b9c1b262109b1123ef0905ca5d3c3509d3",
-    "status": "draft; Agent Connect 0.1.35-antigravity.0 is commit c5e23c1, the head of draft WOOWTECH/pi-paseo-plugin#39 (not merged; no GitHub Release); archive packed from it (git archive + npm pack --ignore-scripts, umask 022); runtime lock unchanged from 0.1.34-antigravity.0; host patch rebuilt on Pi Web 0.26.1; after #39 is squash-merged this pins the main commit and its archive instead; rollback is Omnigent 0.3.52-antigravity.0 with Agent Connect 0.1.34-antigravity.0 together; consumer installation and real-device acceptance pending"
+    "status": "draft; Agent Connect 0.1.35-antigravity.0 is commit f470de1, the head of draft WOOWTECH/pi-paseo-plugin#39 (not merged; no GitHub Release); archive packed from it (git archive + npm pack --ignore-scripts, umask 022); runtime lock unchanged from 0.1.34-antigravity.0; host patch rebuilt on Pi Web 0.26.1; after #39 is squash-merged this pins the main commit and its archive instead; rollback is Omnigent 0.3.52-antigravity.0 with Agent Connect 0.1.34-antigravity.0 together; consumer installation and real-device acceptance pending"
   },
   "settingsSections": [
     "mcp",

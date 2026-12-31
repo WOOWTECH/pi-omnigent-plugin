@@ -203,9 +203,9 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: /tmp/paseo-playwright
       # Draft only: consumer installation and real-device acceptance are pending.
-      # Agent Connect 0.1.35-antigravity.0, commit c5e23c1: the head of draft WOOWTECH/pi-paseo-plugin#39 (Pi Web 0.26.1 host patch; not merged, no GitHub Release);
+      # Agent Connect 0.1.35-antigravity.0, commit f470de1: the head of draft WOOWTECH/pi-paseo-plugin#39 (Pi Web 0.26.1 host patch; not merged, no GitHub Release);
       # keep equal to draftProvenance.sourceCommit and move both together.
-      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'c5e23c1428ef9596e6fb91acd8f60ed5a0dd30da' }}
+      PASEO_CANDIDATE_REF: ${{ inputs.paseo_ref || 'f470de11074d0c23c3dc65f8dd728ec6fab2ff85' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -271,7 +271,13 @@ jobs:
           git -C /tmp/pi-web-combined status --porcelain=v1 --untracked-files=all | sort > "$RUNNER_TEMP/prebuilt-status.txt"
           git -C /tmp/pi-web-combined apply --numstat "$GITHUB_WORKSPACE/integrations/pi-web/combined.adapter.patch" | cut -f3 | sort > "$RUNNER_TEMP/patch-files.txt"
           echo "entries: $(wc -l < "$RUNNER_TEMP/prebuilt-status.txt"); not from the patch:"
-          cut -c4- "$RUNNER_TEMP/prebuilt-status.txt" | sort | comm -23 - "$RUNNER_TEMP/patch-files.txt"
+          cut -c4- "$RUNNER_TEMP/prebuilt-status.txt" | sort | comm -23 - "$RUNNER_TEMP/patch-files.txt" > "$RUNNER_TEMP/extra-files.txt"
+          while IFS= read -r file; do
+            grep -F -- " $file" "$RUNNER_TEMP/prebuilt-status.txt" || true
+            ls -l "/tmp/pi-web-combined/$file" || true
+            git -C /tmp/pi-web-combined diff --stat --summary -- "$file" || true
+            git -C /tmp/pi-web-combined log -1 --format='%H %cI' -- "$file" || true
+          done < "$RUNNER_TEMP/extra-files.txt"
       - name: Real packed-package installer acceptance
         shell: bash
         run: |
