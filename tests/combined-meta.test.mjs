@@ -22,7 +22,7 @@ test('the combined adapter pins exactly Agent Connect 0.1.35-antigravity.0 on Pi
   assert.match(shipped.paseo.adapterPatchSha256, /^[a-f0-9]{64}$/);
   assert.notEqual(shipped.paseo.adapterPatchSha256, 'f8149bcee246c1143b6d57231d437cbb8a697cef87a1fb45d46d437283e5f623', 'the 0.10.0 host patch of Agent Connect 0.1.31/0.1.32');
   assert.notEqual(shipped.paseo.adapterPatchSha256, '32bc3ffda800cc1d92590e128f0f80591cad3ab7036b0eb30e1a2c9d5f63a982', 'the 0.25.0 host patch of Agent Connect 0.1.33/0.1.34');
-  assert.equal(shipped.paseo.adapterPatchSha256, '42a9327ab30d41dda45a12729d835539de45c4f6e508cc854dbcfbf1a1e6e122', 'the 0.26.1 host patch of 0.1.35-antigravity.0');
+  assert.equal(shipped.paseo.adapterPatchSha256, '928cd4939bb374b3ebe4f570d67a335d97c8a9ab6b8b7438a29f24177640e9a8', 'the 0.26.1 host patch of 0.1.35-antigravity.0');
   assert.equal(shipped.paseo.packageVersion, '0.1.35-antigravity.0');
   assert.equal(shipped.omnigent.packageVersion, '0.3.53-antigravity.0');
   assert.deepEqual(shipped.paseo.compatiblePackageVersions, []);

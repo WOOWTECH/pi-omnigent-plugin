@@ -2,7 +2,7 @@
 
 固定上游：agegr/pi-web 0.26.1，commit 5e5d582f24409adcbe4f81cdb22e485f3bc66696，MIT。（0.3.50～0.3.52-antigravity.0 固定 0.25.0，commit 167d493f94a52682f70fe63bbc918cd8792886b7；0.3.49-antigravity.0 以前固定 0.10.0，commit 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068。）
 
-0.3.53-antigravity.0 把兩份補丁改以 Pi Web 0.26.1 為基底重做：組合補丁從原生版套件已在 CI 建置過的 0.26.1 組合補丁出發，再加上 0.3.52 拿掉首頁提示的修改；單獨補丁是把 0.3.52 的單獨補丁 cherry-pick 到 0.26.1，只有 `package.json`／`package-lock.json` 衝突，採用組合補丁的內容。除了這兩個檔，加上去的內容與 0.3.52 逐行相同。組合補丁另有一段預設關閉的 `PI_WEB_LOOPBACK_HOSTS_ONLY`（在 Agent Connect 的 `lib/request-security.ts`，見 CHANGELOG）。組合補丁只搭配 Agent Connect `0.1.35-antigravity.0`（host patch `42a9327a…`），`compatiblePackageVersions` 為空。
+0.3.53-antigravity.0 把兩份補丁改以 Pi Web 0.26.1 為基底重做：組合補丁從原生版套件已在 CI 建置過的 0.26.1 組合補丁出發，再加上 0.3.52 拿掉首頁提示的修改；單獨補丁是把 0.3.52 的單獨補丁 cherry-pick 到 0.26.1，只有 `package.json`／`package-lock.json` 衝突，採用組合補丁的內容。除了這兩個檔，加上去的內容與 0.3.52 逐行相同。組合補丁另有一段預設關閉的 `PI_WEB_LOOPBACK_HOSTS_ONLY`（在 Agent Connect 的 `lib/request-security.ts`，見 CHANGELOG）。組合補丁只搭配 Agent Connect `0.1.35-antigravity.0`（host patch `928cd493…`），`compatiblePackageVersions` 為空。
 
 0.3.52-antigravity.0 依本人要求拿掉首頁「Get started」下方的 Omnigent 提示：兩份補丁都不再加 `#get-started-omnigent`、`.get-started-note` 與六語的 `omnigent.getStarted`；設定 › Omnigent 不變；組合補丁的 `e2e/fresh-install-zero-conversation.mjs` 改為檢查首頁沒有提示。Agent Connect 配對不變。
 

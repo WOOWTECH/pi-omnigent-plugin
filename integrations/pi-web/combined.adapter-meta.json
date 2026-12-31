@@ -7,21 +7,21 @@
     "packageName": "@woowtech/pi-paseo",
     "packageVersion": "0.1.35-antigravity.0",
     "compatiblePackageVersions": [],
-    "adapterPatchSha256": "42a9327ab30d41dda45a12729d835539de45c4f6e508cc854dbcfbf1a1e6e122"
+    "adapterPatchSha256": "928cd4939bb374b3ebe4f570d67a335d97c8a9ab6b8b7438a29f24177640e9a8"
   },
   "omnigent": {
     "packageName": "@woowtech/pi-omnigent-plugin",
     "packageVersion": "0.3.53-antigravity.0",
-    "adapterPatchSha256": "4dd7614ccb28e50af592feec13bbc337255e33926626a1c37569d0b9f6faf1ab"
+    "adapterPatchSha256": "760f67ab618abc2112f01536c90d2b98cb3e6bcd2c9e76e39101d4d469dc8610"
   },
-  "patchSha256": "a7707aadf771af596b84758dda2ad0a7614de4e3de0b0b313bcaf7a3e6a4e874",
+  "patchSha256": "ed65858e1219917142f5cb547899a05afa8c0e6de7e4719457fa2a46e74b7814",
   "draftProvenance": {
-    "sourceCommit": "38c862e45a1bd0a09522b6afc6c564f0718f772a",
-    "archiveSha256": "e7b957bc383ed9eb1649da771989e2a8dcf8e84430a3f1ae96ee8de6026ea49f",
+    "sourceCommit": "c5e23c1428ef9596e6fb91acd8f60ed5a0dd30da",
+    "archiveSha256": "2e716f35b6d6c189b13f0b6f5885aae439965624da7fc5f70f851bc05181cdcc",
     "runtimeVersion": "0.18.1",
     "runtimeRevision": "0.18.1-r1-650ff47586d4",
     "runtimeLockSha256": "650ff47586d46437f4c838fbd43af5b9c1b262109b1123ef0905ca5d3c3509d3",
-    "status": "draft; Agent Connect 0.1.35-antigravity.0 is commit 38c862e, the head of draft WOOWTECH/pi-paseo-plugin#39 (not merged; no GitHub Release); archive packed from it (git archive + npm pack --ignore-scripts, umask 022); runtime lock unchanged from 0.1.34-antigravity.0; host patch rebuilt on Pi Web 0.26.1; after #39 is squash-merged this pins the main commit and its archive instead; rollback is Omnigent 0.3.52-antigravity.0 with Agent Connect 0.1.34-antigravity.0 together; consumer installation and real-device acceptance pending"
+    "status": "draft; Agent Connect 0.1.35-antigravity.0 is commit c5e23c1, the head of draft WOOWTECH/pi-paseo-plugin#39 (not merged; no GitHub Release); archive packed from it (git archive + npm pack --ignore-scripts, umask 022); runtime lock unchanged from 0.1.34-antigravity.0; host patch rebuilt on Pi Web 0.26.1; after #39 is squash-merged this pins the main commit and its archive instead; rollback is Omnigent 0.3.52-antigravity.0 with Agent Connect 0.1.34-antigravity.0 together; consumer installation and real-device acceptance pending"
   },
   "settingsSections": [
     "mcp",
