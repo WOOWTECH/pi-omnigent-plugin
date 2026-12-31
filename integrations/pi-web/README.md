@@ -1,6 +1,8 @@
 # 原生 Omnigent 設定分頁
 
-固定上游：agegr/pi-web 0.25.0，commit 167d493f94a52682f70fe63bbc918cd8792886b7，MIT。（0.3.49-antigravity.0 以前固定 0.10.0，commit 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068。）
+固定上游：agegr/pi-web 0.26.1，commit 5e5d582f24409adcbe4f81cdb22e485f3bc66696，MIT。（0.3.50～0.3.52-antigravity.0 固定 0.25.0，commit 167d493f94a52682f70fe63bbc918cd8792886b7；0.3.49-antigravity.0 以前固定 0.10.0，commit 6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068。）
+
+0.3.53-antigravity.0 把兩份補丁改以 Pi Web 0.26.1 為基底重做：組合補丁從原生版套件已在 CI 建置過的 0.26.1 組合補丁出發，再加上 0.3.52 拿掉首頁提示的修改；單獨補丁是把 0.3.52 的單獨補丁 cherry-pick 到 0.26.1，只有 `package.json`／`package-lock.json` 衝突，採用組合補丁的內容。除了這兩個檔，加上去的內容與 0.3.52 逐行相同。組合補丁另有一段預設關閉的 `PI_WEB_LOOPBACK_HOSTS_ONLY`（在 Agent Connect 的 `lib/request-security.ts`，見 CHANGELOG）。組合補丁只搭配 Agent Connect `0.1.35-antigravity.0`（host patch `928cd493…`），`compatiblePackageVersions` 為空。
 
 0.3.52-antigravity.0 依本人要求拿掉首頁「Get started」下方的 Omnigent 提示：兩份補丁都不再加 `#get-started-omnigent`、`.get-started-note` 與六語的 `omnigent.getStarted`；設定 › Omnigent 不變；組合補丁的 `e2e/fresh-install-zero-conversation.mjs` 改為檢查首頁沒有提示。Agent Connect 配對不變。
 
@@ -13,7 +15,7 @@
 
 0.3.47-antigravity.0 的組合補丁只搭配 Agent Connect `0.1.31-antigravity.0`。單獨與組合補丁都將 Pi Web 的直接依賴固定在 `semver@7.8.6`，並以 npm override 指定 `@earendil-works/pi-coding-agent@1.4.0` 使用同一版。SDK 發布的相依宣告仍為 `7.8.5`，鎖檔會保留這項宣告。其他需要 semver 6 的工具維持原版本。
 
-驗證時，請將兩份補丁分別套用到上述 0.25.0 commit 的乾淨副本。在各副本執行 `npm ci --ignore-scripts`，再執行 `PI_OMNIGENT_TEST_WEB="$PWD" node --test "$PLUGIN_ROOT/tests/sdk14-consumer.test.mjs"`，其中 `PLUGIN_ROOT` 指向本外掛的原始碼根目錄。測試會從 Pi Web 和 SDK 分別載入 semver，確認版本與解析路徑一致，並以暫存的假套件檢查 SDK 設定。
+驗證時，請將兩份補丁分別套用到上述 0.26.1 commit 的乾淨副本。在各副本執行 `npm ci --ignore-scripts`，再執行 `PI_OMNIGENT_TEST_WEB="$PWD" node --test "$PLUGIN_ROOT/tests/sdk14-consumer.test.mjs"`，其中 `PLUGIN_ROOT` 指向本外掛的原始碼根目錄。測試會從 Pi Web 和 SDK 分別載入 semver，確認版本與解析路徑一致，並以暫存的假套件檢查 SDK 設定。
 
 原生 SettingsPanel 增加 omnigent 分頁；不需要 project。API 固定從伺服器已安裝的插件 root 載入，沿用同源及 web-auth 入口；只回傳白名單摘要，不接受 HTTP code path，不回傳 token 或帳密。GET 不建模型對話；connect 使用 verify:false；verify 須明確觸發；disconnect 須 confirm:true。
 
