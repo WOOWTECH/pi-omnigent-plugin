@@ -1,6 +1,6 @@
 {
   "name": "@woowtech/pi-omnigent-plugin",
-  "version": "0.3.45",
+  "version": "0.3.46",
   "description": "Install Omnigent and connect existing Pi Web engines through Settings, with actual conversation verification.",
   "type": "module",
   "license": "MIT",
@@ -61,7 +61,7 @@
     "brace-expansion": "5.0.12",
     "undici": "8.12.2",
     "cross-spawn": "7.1.2",
-    "ws": "8.23.1",
+    "ws": "8.23.4",
     "@earendil-works/pi-coding-agent": {
       "minimatch": "11.0.10",
       "semver": "7.8.6"
